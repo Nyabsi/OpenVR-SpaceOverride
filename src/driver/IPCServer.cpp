@@ -64,7 +64,9 @@ void IPCServer::Stop()
 
 IPCServer::PipeInstance *IPCServer::CreatePipeInstance(HANDLE pipe)
 {
-	auto pipeInst = new PipeInstance;
+	// The parentheses matter: without them the OVERLAPPED is left as heap garbage, and ReadFileEx
+	// refuses it. The MSDN sample this came from allocated with GlobalAlloc(GPTR), which zeroes.
+	auto pipeInst = new PipeInstance();
 	pipeInst->pipe = pipe;
 	pipeInst->server = this;
 	pipes.insert(pipeInst);
@@ -202,13 +204,14 @@ void IPCServer::CompletedReadCallback(DWORD err, DWORD bytesRead, LPOVERLAPPED o
 	if (!success)
 	{
 		if (err == ERROR_BROKEN_PIPE)
-		{
 			LOG("IPC client disconnecting normally");
-		}
+		else if (err != 0)
+			LOG("IPC read failed, error: %d, bytesRead: %d", err, bytesRead);
 		else
-		{
-			LOG("IPC client disconnecting due to error (via CompletedReadCallback), error: %d, bytesRead: %d", err, bytesRead);
-		}
+			// err is the status of the read that just completed, not of the write we tried to
+			// start - reporting it here is how this stayed unexplained.
+			LOG("IPC WriteFileEx failed, error: %d", GetLastError());
+
 		pipeInst->server->ClosePipeInstance(pipeInst);
 	}
 }
@@ -231,7 +234,15 @@ void IPCServer::CompletedWriteCallback(DWORD err, DWORD bytesWritten, LPOVERLAPP
 
 	if (!success)
 	{
-		LOG("IPC client disconnecting due to error (via CompletedWriteCallback), error: %d, bytesWritten: %d", err, bytesWritten);
+		if (err == ERROR_BROKEN_PIPE)
+			LOG("IPC client disconnecting normally");
+		else if (err != 0)
+			LOG("IPC write failed, error: %d, bytesWritten: %d", err, bytesWritten);
+		else if (bytesWritten != sizeof protocol::Response)
+			LOG("IPC short write: %d of %d bytes", bytesWritten, (int)sizeof protocol::Response);
+		else
+			LOG("IPC ReadFileEx failed, error: %d", GetLastError());
+
 		pipeInst->server->ClosePipeInstance(pipeInst);
 	}
 }
