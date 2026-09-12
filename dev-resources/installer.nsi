@@ -104,7 +104,6 @@ Section "Install" SecInstall
     SetOutPath "$INSTDIR"
 
     File "${FILES_DIR}\LICENSE.txt"
-	File "${FILES_DIR}\LICENSE"
 	File "${FILES_DIR}\LICENSES"
 	File "${FILES_DIR}\manifest.vrmanifest"
     File "${FILES_DIR}\OpenVR-SpaceOverride.exe"
@@ -145,7 +144,6 @@ Section "Uninstall"
 	nsExec::ExecToLog '"$INSTDIR\OpenVR-SpaceOverride.exe" -removemanifest'
 
     Delete "$INSTDIR\LICENSE.txt"
-	Delete "$INSTDIR\LICENSE"
 	Delete "$INSTDIR\LICENSES"
 	Delete "$INSTDIR\manifest.vrmanifest"
     Delete "$INSTDIR\OpenVR-SpaceOverride.exe"
