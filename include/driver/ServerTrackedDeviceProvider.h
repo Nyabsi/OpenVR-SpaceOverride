@@ -8,6 +8,8 @@
 
 #include <openvr_driver.h>
 
+#include <atomic>
+
 class ServerTrackedDeviceProvider : public vr::IServerTrackedDeviceProvider
 {
 public:
@@ -39,50 +41,69 @@ public:
 	////// End vr::IServerTrackedDeviceProvider functions
 
 	ServerTrackedDeviceProvider() : server(this) { }
-	void SetDeviceTransform(const protocol::SetDeviceTransform &newTransform);
 	void SetHmdTracker(const protocol::SetHmdTracker &cmd);
 	void SetSlamSync(const protocol::SetSlamSync &cmd);
 	void SetOneEuro(const protocol::SetOneEuro &cmd);
 	bool HandleDevicePoseUpdated(uint32_t openVRID, vr::DriverPose_t &pose);
+	// Changes the space of the pose the compositor rendered with, and nothing else about it. The
+	// rendered pose is the only thing that states which instant the frame depicts, so it goes
+	// through rather than being replaced.
+	//
+	// The caller passes it in and writes it back, because the per-eye layer struct differs between
+	// interface versions and only the caller knows which layout it is looking at.
+	bool TransformSubmitLayerPose(const vr::HmdMatrix34_t &rendered, vr::HmdMatrix34_t &native);
+
 
 private:
-	void UpdateDrift(const vr::HmdQuaternion_t &correctedRotation, const double (&correctedPosition)[3],
-		const vr::HmdQuaternion_t &rawRotation, const double (&rawPosition)[3]);
-	void ApplyDrift(vr::DriverPose_t &pose) const;
-
-	double SlamToCorrectedScale() const
+	// Rigid map from the space SteamVR renders in - whatever this driver publishes as the headset
+	// pose - into the headset's own: x_native = rotation * (scale * x) + translation.
+	struct HeadAlignment
 	{
-		double k = hmdTracker.hmdScale > 0.0 ? 1.0 / hmdTracker.hmdScale : 1.0;
-		return hmdTracker.native ? k : k * hmdTracker.calibrationScale;
-	}
-
-	IPCServer server;
-
-	struct DeviceTransform
-	{
-		bool enabled = false;
-		vr::HmdVector3d_t translation;
-		vr::HmdQuaternion_t rotation;
-		double scale;
+		bool valid = false;
+		vr::HmdQuaternion_t rotation = { 1, 0, 0, 0 };
+		vr::HmdVector3d_t translation = { 0, 0, 0 };
 	};
 
-	DeviceTransform transforms[vr::k_unMaxTrackedDeviceCount];
+	void UpdateDrift(const vr::HmdQuaternion_t &correctedRotation, const double (&correctedPosition)[3],
+		const vr::HmdQuaternion_t &rawRotation, const double (&rawPosition)[3], bool allowSnap);
+	void ApplyDrift(vr::DriverPose_t &pose) const;
+	HeadAlignment UpdateHeadAlignment(const vr::HmdQuaternion_t &publishedRotation, const vr::HmdVector3d_t &publishedPosition,
+		const vr::HmdQuaternion_t &nativeRotation, const vr::HmdVector3d_t &nativePosition);
+
+	// The velocities left in the pose are the headset's own, in the headset's space; the rotation
+	// and position we overwrote it with are in the tracker's. vrserver predicts the render pose by
+	// integrating p + v*t across both, so the velocity has to be brought into the frame its own
+	// pose lives in.
+	//
+	// Assumes the headset reports an identity qWorldFromDriverRotation, since that field is zeroed
+	// before this runs and a rotated one would be lost by here. Measured as exactly identity on
+	// this hardware - the log line in HandleDevicePoseUpdated fires if that ever stops being true.
+	void PublishNativeKinematics(vr::DriverPose_t &pose, const HeadAlignment &alignment) const;
+
+
+	struct TrackerPose
+	{
+		bool valid = false;
+		vr::HmdQuaternion_t rotation = { 1, 0, 0, 0 };
+		vr::HmdVector3d_t position = { 0, 0, 0 };
+		vr::HmdVector3d_t velocity = { 0, 0, 0 };
+		vr::HmdVector3d_t angularVelocity = { 0, 0, 0 };
+	};
+
+	TrackerPose ReadDevicePose(uint32_t deviceId, double predictionSeconds);
+
+	IPCServer server;
 
 	struct HmdTracker
 	{
 		bool enabled = false;
-		bool native = false;
 		bool slamFallback = true;
-		bool enableAngularVelocity = false;
+		bool hideTracker = false;
 		float predictionTime = 1.0f;
 		uint32_t hmdID = vr::k_unTrackedDeviceIndex_Hmd;
 		uint32_t trackerID = vr::k_unTrackedDeviceIndexInvalid;
 		vr::HmdQuaternion_t offsetRotation = { 1, 0, 0, 0 };
 		vr::HmdVector3d_t offsetTranslation = { 0, 0, 0 };
-		vr::HmdQuaternion_t calibrationRotation = { 1, 0, 0, 0 };
-		vr::HmdVector3d_t calibrationTranslation = { 0, 0, 0 };
-		double calibrationScale = 1.0;
-		double hmdScale = 1.0;
 	} hmdTracker;
 
 	bool slamSync[vr::k_unMaxTrackedDeviceCount];
@@ -109,19 +130,61 @@ private:
 		void reset() { valid = false; rotationFilter.reset(); translationFilter.reset(); }
 	} headFilter;
 
-	struct TrackerFilter
+	// The alignment is solved from two poses taken a short time apart, so it carries an error
+	// proportional to head speed - right when still, offset while moving. That error sits at
+	// head-motion rates and the alignment underneath it moves at SLAM-drift rates, so a cutoff far
+	// below both keeps the second and rejects the first.
+	//
+	// Costs no view latency: the view comes from the rendered pose, which passes through untouched.
+	// All this smooths is which space that pose is expressed in.
+	struct AlignmentFilter
 	{
-		KalmanFilterXYZ translation;
-		void reset() { translation.reset(); }
-	} trackerFilter;
-
-	struct HeadVelocity
-	{
-		bool valid = false;
+		bool primed = false;
 		LARGE_INTEGER lastUpdate = {};
-		vr::HmdQuaternion_t prevRotation = { 1, 0, 0, 0 };
-		oneeuro::Vec3 filter;
+		oneeuro::Quat rotationFilter;
+		oneeuro::Vec3 translationFilter;
 
-		void reset() { valid = false; filter.reset(); }
-	} headVel;
+		void reset() { primed = false; rotationFilter.reset(); translationFilter.reset(); }
+	} alignmentFilter;
+
+
+	template <class T>
+	struct Published
+	{
+		std::atomic<uint32_t> sequence{ 0 };
+		T value;
+
+		void store(const T &newValue)
+		{
+			sequence.fetch_add(1, std::memory_order_release);
+			std::atomic_thread_fence(std::memory_order_release);
+			value = newValue;
+			std::atomic_thread_fence(std::memory_order_release);
+			sequence.fetch_add(1, std::memory_order_release);
+		}
+
+		bool load(T &out) const
+		{
+			for (int attempt = 0; attempt < 8; attempt++)
+			{
+				uint32_t before = sequence.load(std::memory_order_acquire);
+				if (before & 1u)
+					continue;
+
+				std::atomic_thread_fence(std::memory_order_acquire);
+				out = value;
+				std::atomic_thread_fence(std::memory_order_acquire);
+
+				if (sequence.load(std::memory_order_acquire) == before)
+					return out.valid;
+			}
+
+			return false;
+		}
+
+		void reset() { store(T()); }
+	};
+
+	Published<HeadAlignment> headAlignment;
+
 };

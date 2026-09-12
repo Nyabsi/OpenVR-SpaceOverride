@@ -13,11 +13,6 @@ void IPCServer::HandleRequest(const protocol::Request &request, protocol::Respon
 		response.protocol.version = protocol::Version;
 		break;
 
-	case protocol::RequestSetDeviceTransform:
-		driver->SetDeviceTransform(request.setDeviceTransform);
-		response.type = protocol::ResponseSuccess;
-		break;
-
 	case protocol::RequestSetHmdTracker:
 		driver->SetHmdTracker(request.setHmdTracker);
 		response.type = protocol::ResponseSuccess;

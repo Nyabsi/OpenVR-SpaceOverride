@@ -71,19 +71,16 @@ static void ParseProfile(CalibrationContext &ctx, std::istream &stream)
 	else
 		ctx.targetModelScale = ctx.calibratedScale;
 
-	if (obj["hmdScale"].is<double>())
-		ctx.hmdScale = obj["hmdScale"].get<double>();
-	else
-		ctx.hmdScale = 1.0;
 
 	if (ctx.targetModelScale <= 0.0)
 		ctx.targetModelScale = 1.0;
-	if (ctx.hmdScale <= 0.0)
-		ctx.hmdScale = 1.0;
 
-	ctx.enableNative = obj["native"].get<bool>();
 	ctx.fallbackToSlam = obj["fallbackSlam"].get<bool>();
-	ctx.enableAngularVelocity = obj["eAngVel"].get<bool>();
+
+	if (obj["hideTracker"].is<bool>())
+		ctx.hideHmdTracker = obj["hideTracker"].get<bool>();
+	else
+		ctx.hideHmdTracker = false;
 
 	if (obj["continuousSync"].is<bool>())
 		ctx.continuousSync = obj["continuousSync"].get<bool>();
@@ -128,6 +125,17 @@ static void ParseProfile(CalibrationContext &ctx, std::istream &stream)
 	if (obj["calibration_speed"].is<double>())
 		ctx.calibrationSpeed = (CalibrationContext::Speed)(int) obj["calibration_speed"].get<double>();
 
+	// Absent on an older profile, which is not the same as an empty list - leaving it empty lets the
+	// headset's own system be seeded in, whereas a saved empty list means the user cleared it.
+	if (obj["synced_systems"].is<picojson::array>())
+	{
+		for (auto &entry : obj["synced_systems"].get<picojson::array>())
+		{
+			if (entry.is<std::string>())
+				ctx.syncedSystems.push_back(entry.get<std::string>());
+		}
+	}
+
 	if (obj["chaperone"].is<picojson::object>())
 	{
 		auto chaperone = obj["chaperone"].get<picojson::object>();
@@ -150,9 +158,13 @@ static void ParseProfile(CalibrationContext &ctx, std::istream &stream)
 		{
 			ctx.chaperone.geometry.resize(geometry.size() * sizeof(float) / sizeof(ctx.chaperone.geometry[0]));
 			LoadFloatArray(chaperone["geometry"], (float *) ctx.chaperone.geometry.data(), geometry.size());
-
-			ctx.chaperone.valid = true;
 		}
+
+		// Having a boundary and having walls are different things. A record with no quads is the
+		// normal one here - it is what makes the universe calibrated without inventing walls - and
+		// it still carries the standing pose, which is where the floor lives. Tying validity to the
+		// quad count would load that pose and then never apply it.
+		ctx.chaperone.valid = true;
 	}
 
 	ctx.validProfile = true;
@@ -175,11 +187,9 @@ static void WriteProfile(CalibrationContext &ctx, std::ostream &out)
 	profile["z"].set<double>(ctx.calibratedTranslation(2));
 	profile["scale"].set<double>(ctx.calibratedScale);
 	profile["targetModelScale"].set<double>(ctx.targetModelScale);
-	profile["hmdScale"].set<double>(ctx.hmdScale);
 
-	profile["native"].set<bool>(ctx.enableNative);
 	profile["fallbackSlam"].set<bool>(ctx.fallbackToSlam);
-	profile["eAngVel"].set<bool>(ctx.enableAngularVelocity);
+	profile["hideTracker"].set<bool>(ctx.hideHmdTracker);
 	profile["continuousSync"].set<bool>(ctx.continuousSync);
 
 	double time = ctx.predictionTime;
@@ -210,6 +220,15 @@ static void WriteProfile(CalibrationContext &ctx, std::ostream &out)
 
 	double speed = (int) ctx.calibrationSpeed;
 	profile["calibration_speed"].set<double>(speed);
+
+	picojson::array syncedSystems;
+	for (auto &system : ctx.syncedSystems)
+	{
+		picojson::value entry;
+		entry.set<std::string>(system);
+		syncedSystems.push_back(entry);
+	}
+	profile["synced_systems"].set<picojson::array>(syncedSystems);
 
 	if (ctx.chaperone.valid)
 	{

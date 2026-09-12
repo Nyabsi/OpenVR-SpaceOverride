@@ -139,7 +139,11 @@ static const ModelScaleEntry ModelScales[] = {
 	{ "vive tracker mv",          1.00585 	}, 		// HTC Vive Tracker 1.0 / 2018
 };
 
-static double GetLighthouseModelScale(uint32_t id)
+// Known geometry corrections, by model number. Anything not listed - a SlimeVR, PICO or any other
+// tracker - gets 1.0, which is not a fallback so much as the honest answer: the calibration fits a
+// scale from motion anyway, and this table only exists to pre-empt the handful of models whose
+// reported geometry is known to be off.
+static double GetTrackerModelScale(uint32_t id)
 {
 	if (id == vr::k_unTrackedDeviceIndexInvalid) 
 		return 1.0;
@@ -224,9 +228,6 @@ Eigen::Vector3d CalibrateRotation(const std::vector<Sample>& samples)
 				deltas.push_back(delta);
 		}
 	}
-	char buf[256];
-	snprintf(buf, sizeof buf, "Got %zd samples with %zd delta samples\n", samples.size(), deltas.size());
-	CalCtx.Log(buf);
 	Eigen::MatrixXd refPoints(deltas.size(), 3), targetPoints(deltas.size(), 3);
 
 	for (size_t i = 0; i < deltas.size(); i++)
@@ -251,8 +252,6 @@ Eigen::Vector3d CalibrateRotation(const std::vector<Sample>& samples)
 
 	Eigen::Vector3d euler = rot.eulerAngles(2, 1, 0) * 180.0 / EIGEN_PI;
 
-	snprintf(buf, sizeof buf, "Calibrated rotation: yaw=%.2f pitch=%.2f roll=%.2f\n", euler[1], euler[2], euler[0]);
-	CalCtx.Log(buf);
 	return euler;
 }
 
@@ -305,60 +304,7 @@ Eigen::Vector3d CalibrateTranslation(const std::vector<Sample>& samples, const E
 	Eigen::Vector3d trans = coefficients.bdcSvd(Eigen::ComputeThinU | Eigen::ComputeThinV).solve(constants);
 	auto transcm = trans * 100.0;
 
-	char buf[256];
-	snprintf(buf, sizeof buf, "Calibrated translation x=%.2f y=%.2f z=%.2f\n", transcm[0], transcm[1], transcm[2]);
-	CalCtx.Log(buf);
 	return transcm;
-}
-
-static double EstimateHmdSpaceScale(const std::vector<Sample> &samples, const Eigen::Matrix3d &rotation, double targetModelScale)
-{
-	Eigen::Vector3d centroid = Eigen::Vector3d::Zero();
-	for (auto &sample : samples)
-		centroid += rotation * sample.target.trans;
-	centroid /= (double)samples.size();
-
-	double spread = 0;
-	for (auto &sample : samples)
-		spread += (rotation * sample.target.trans - centroid).squaredNorm();
-	spread = std::sqrt(spread / (double)samples.size());
-
-	char buf[256];
-	if (spread < ScaleSpreadThreshold)
-	{
-		snprintf(buf, sizeof buf, "Not enough positional movement to estimate headset scale (spread %.2f m), assuming 1\n", spread);
-		CalCtx.Log(buf);
-		return 1.0;
-	}
-
-	Eigen::MatrixXd coefficients(samples.size() * 3, 7);
-	Eigen::VectorXd constants(samples.size() * 3);
-
-	for (size_t i = 0; i < samples.size(); i++)
-	{
-		Eigen::Vector3d rotatedPos = rotation * samples[i].target.trans;
-		Eigen::Matrix3d rotatedRot = rotation * samples[i].target.rot;
-
-		coefficients.block<3, 1>(i * 3, 0) = rotatedPos;
-		coefficients.block<3, 3>(i * 3, 1) = Eigen::Matrix3d::Identity();
-		coefficients.block<3, 3>(i * 3, 4) = rotatedRot;
-		constants.segment<3>(i * 3) = samples[i].ref.trans;
-	}
-
-	Eigen::VectorXd result = coefficients.bdcSvd(Eigen::ComputeThinU | Eigen::ComputeThinV).solve(constants);
-	double fittedScale = result(0);
-
-	if (fittedScale < MinCalibratedScale || fittedScale > MaxCalibratedScale)
-	{
-		snprintf(buf, sizeof buf, "Fitted space scale %.5f is not plausible, assuming headset scale 1\n", fittedScale);
-		CalCtx.Log(buf);
-		return 1.0;
-	}
-
-	snprintf(buf, sizeof buf, "Fitted headset space scale relative to lighthouse: %.5f (%+.2f%%), implied absolute headset scale: %.5f\n",
-		fittedScale, (fittedScale - 1.0) * 100.0, fittedScale / targetModelScale);
-	CalCtx.Log(buf);
-	return fittedScale;
 }
 
 static const double AxisVarianceThreshold = 0.0005;
@@ -429,15 +375,14 @@ Sample CollectSample(const CalibrationContext &ctx)
 	bool ok = true;
 	if (!reference.bPoseIsValid)
 	{
-		CalCtx.Log("Reference device is not tracking\n"); ok = false;
+		ok = false;
 	}
 	if (!target.bPoseIsValid)
 	{
-		CalCtx.Log("Target device is not tracking\n"); ok = false;
+		ok = false;
 	}
 	if (!ok)
 	{
-		CalCtx.Log("Aborting calibration!\n");
 		CalCtx.state = CalibrationState::None;
 		return Sample();
 	}
@@ -448,44 +393,36 @@ Sample CollectSample(const CalibrationContext &ctx)
 	);
 }
 
-vr::HmdQuaternion_t VRRotationQuat(Eigen::Vector3d eulerdeg)
+void BeginOffsetEditing(CalibrationContext &ctx)
 {
-	auto euler = eulerdeg * EIGEN_PI / 180.0;
+	Eigen::Quaterniond q(ctx.relativeRotation.w, ctx.relativeRotation.x, ctx.relativeRotation.y, ctx.relativeRotation.z);
+	q.normalize();
 
-	Eigen::Quaterniond rotQuat =
+	ctx.offsetRotationEuler = q.toRotationMatrix().eulerAngles(2, 1, 0) * 180.0 / EIGEN_PI;
+
+	for (int i = 0; i < 3; i++)
+		ctx.offsetTranslationCm(i) = ctx.relativeTranslation.v[i] * 100.0;
+}
+
+void ApplyOffsetEditing(CalibrationContext &ctx)
+{
+	Eigen::Vector3d euler = ctx.offsetRotationEuler * EIGEN_PI / 180.0;
+
+	Eigen::Quaterniond q =
 		Eigen::AngleAxisd(euler(0), Eigen::Vector3d::UnitZ()) *
 		Eigen::AngleAxisd(euler(1), Eigen::Vector3d::UnitY()) *
 		Eigen::AngleAxisd(euler(2), Eigen::Vector3d::UnitX());
+	q.normalize();
 
-	vr::HmdQuaternion_t vrRotQuat;
-	vrRotQuat.x = rotQuat.coeffs()[0];
-	vrRotQuat.y = rotQuat.coeffs()[1];
-	vrRotQuat.z = rotQuat.coeffs()[2];
-	vrRotQuat.w = rotQuat.coeffs()[3];
-	return vrRotQuat;
-}
+	ctx.relativeRotation.w = q.w();
+	ctx.relativeRotation.x = q.x();
+	ctx.relativeRotation.y = q.y();
+	ctx.relativeRotation.z = q.z();
 
-vr::HmdVector3d_t VRTranslationVec(Eigen::Vector3d transcm)
-{
-	auto trans = transcm * 0.01;
-	vr::HmdVector3d_t vrTrans;
-	vrTrans.v[0] = trans[0];
-	vrTrans.v[1] = trans[1];
-	vrTrans.v[2] = trans[2];
-	return vrTrans;
-}
+	for (int i = 0; i < 3; i++)
+		ctx.relativeTranslation.v[i] = ctx.offsetTranslationCm(i) * 0.01;
 
-void ResetAndDisableOffsets(uint32_t id)
-{
-	vr::HmdVector3d_t zeroV;
-	zeroV.v[0] = zeroV.v[1] = zeroV.v[2] = 0;
-
-	vr::HmdQuaternion_t zeroQ;
-	zeroQ.x = 0; zeroQ.y = 0; zeroQ.z = 0; zeroQ.w = 1;
-
-	protocol::Request req(protocol::RequestSetDeviceTransform);
-	req.setDeviceTransform = { id, false, zeroV, zeroQ, 1.0 };
-	Driver.SendBlocking(req);
+	ctx.validRelativeOffset = true;
 }
 
 void SendOneEuroParams()
@@ -511,16 +448,11 @@ void SendHmdTrackerCommand(uint32_t hmdID, uint32_t trackerID, bool enabled)
 	req.setHmdTracker.hmdID = hmdID;
 	req.setHmdTracker.trackerID = trackerID;
 	req.setHmdTracker.enabled = enabled;
-	req.setHmdTracker.native = CalCtx.enableNative;
 	req.setHmdTracker.slamFallback = CalCtx.fallbackToSlam;
 	req.setHmdTracker.predictionTime = CalCtx.predictionTime;
-	req.setHmdTracker.enableAngularVelocity = CalCtx.enableAngularVelocity;
+	req.setHmdTracker.hideTracker = CalCtx.hideHmdTracker;
 	req.setHmdTracker.offsetRotation = CalCtx.relativeRotation;
 	req.setHmdTracker.offsetTranslation = CalCtx.relativeTranslation;
-	req.setHmdTracker.calibrationRotation = VRRotationQuat(CalCtx.calibratedRotation);
-	req.setHmdTracker.calibrationTranslation = VRTranslationVec(CalCtx.calibratedTranslation);
-	req.setHmdTracker.calibrationScale = CalCtx.calibratedScale;
-	req.setHmdTracker.hmdScale = CalCtx.hmdScale;
 	Driver.SendBlocking(req);
 }
 
@@ -592,50 +524,15 @@ void ScanAndApplyProfile(CalibrationContext &ctx)
 		}
 	}
 
-	for (uint32_t id = 0; id < vr::k_unMaxTrackedDeviceCount; ++id)
-	{
-		auto deviceClass = vr::VRSystem()->GetTrackedDeviceClass(id);
-		if (deviceClass == vr::TrackedDeviceClass_Invalid)
-			continue;
-
-		// The headset is driven from the tracker, so every device keeps its raw pose;
-		// clear any space-warp offset that an older profile may have applied.
-		ResetAndDisableOffsets(id);
-
-		if (!ctx.enabled)
-			continue;
-
-		vr::ETrackedPropertyError err = vr::TrackedProp_Success;
-		vr::VRSystem()->GetStringTrackedDeviceProperty(id, vr::Prop_TrackingSystemName_String, buffer, vr::k_unMaxPropertyStringSize, &err);
-
-		if (err != vr::TrackedProp_Success)
-			continue;
-
-		std::string trackingSystem(buffer);
-
-		if (id == vr::k_unTrackedDeviceIndex_Hmd)
-			continue;
-
-		if (deviceClass == vr::TrackedDeviceClass_GenericTracker && trackingSystem == ctx.targetTrackingSystem && id == ctx.targetID)
-		{
-			continue;
-		}
-
-		if (trackingSystem == ctx.targetTrackingSystem) {
-			double deviceScale = ctx.calibratedScale * GetLighthouseModelScale(id) / ctx.targetModelScale;
-			protocol::Request req(protocol::RequestSetDeviceTransform);
-			req.setDeviceTransform = {
-				id,
-				true,
-				VRTranslationVec(ctx.calibratedTranslation),
-				VRRotationQuat(ctx.calibratedRotation),
-				deviceScale
-			};
-			Driver.SendBlocking(req);
-		}
-	}
 
 	bool overrideActive = ctx.enabled && ctx.validRelativeOffset && ctx.targetID != vr::k_unTrackedDeviceIndexInvalid;
+
+	// Seeded once, with the headset's own system. Whatever else is present, that one is genuinely in
+	// the space the correction maps out of.
+	std::string hmdSystem = GetDeviceTrackingSystem(vr::k_unTrackedDeviceIndex_Hmd);
+
+	if (ctx.syncedSystems.empty() && !hmdSystem.empty())
+		ctx.syncedSystems.push_back(hmdSystem);
 
 	for (uint32_t id = 0; overrideActive && id < vr::k_unMaxTrackedDeviceCount; ++id)
 	{
@@ -651,7 +548,14 @@ void ScanAndApplyProfile(CalibrationContext &ctx)
 		{
 			vr::ETrackedPropertyError err = vr::TrackedProp_Success;
 			vr::VRSystem()->GetStringTrackedDeviceProperty(id, vr::Prop_TrackingSystemName_String, buffer, vr::k_unMaxPropertyStringSize, &err);
-			sync = err == vr::TrackedProp_Success && std::string(buffer) != ctx.targetTrackingSystem;
+
+			std::string system = err == vr::TrackedProp_Success ? std::string(buffer) : std::string();
+
+			// The target's own devices are excluded whatever the list says - they are already in the
+			// space everything else is being corrected into.
+			sync = !system.empty()
+				&& system != ctx.targetTrackingSystem
+				&& ctx.IsSystemSynced(system);
 		}
 
 		protocol::Request req(protocol::RequestSetSlamSync);
@@ -670,18 +574,7 @@ void ScanAndApplyProfile(CalibrationContext &ctx)
 
 	SendOneEuroParams();
 
-	if (ctx.enabled && ctx.chaperone.valid && ctx.chaperone.autoApply)
-	{
-		uint32_t quadCount = 0;
-		vr::VRChaperoneSetup()->GetLiveCollisionBoundsInfo(nullptr, &quadCount);
-
-		// Heuristic: when SteamVR resets to a blank-ish chaperone, it uses empty geometry,
-		// but manual adjustments (e.g. via a play space mover) will not touch geometry.
-		if (quadCount != ctx.chaperone.geometry.size())
-		{
-			ApplyChaperoneBounds();
-		}
-	}
+	UpdateBoundary(ctx, overrideActive);
 }
 
 static void BeginSamplingPhase(CalibrationContext &ctx, uint32_t targetID)
@@ -691,16 +584,11 @@ static void BeginSamplingPhase(CalibrationContext &ctx, uint32_t targetID)
 	ctx.hmdSerial = GetDeviceSerial(vr::k_unTrackedDeviceIndex_Hmd);
 	ctx.trackerSerial = GetDeviceSerial(targetID);
 
-	char buf[256];
-	snprintf(buf, sizeof buf, "Using headset tracker: %s (id %d)\n", ctx.trackerSerial.c_str(), targetID);
-	ctx.Log(buf);
 
-	ResetAndDisableOffsets(targetID);
 	SendHmdTrackerCommand(vr::k_unTrackedDeviceIndex_Hmd, vr::k_unTrackedDeviceIndexInvalid, false);
 
 	ctx.state = CalibrationState::Sampling;
 	ctx.wantedUpdateInterval = 0.0;
-	ctx.Log("Starting calibration...\n");
 }
 
 static std::vector<Sample> collectedSamples;
@@ -710,7 +598,6 @@ void StartCalibration()
 {
 	CalCtx.state = CalibrationState::Begin;
 	CalCtx.wantedUpdateInterval = 0.0;
-	CalCtx.messages.clear();
 	Detection.Clear();
 	collectedSamples.clear();
 	coplanarRetries = 0;
@@ -718,9 +605,6 @@ void StartCalibration()
 
 static void AbortAndRestoreProfile(CalibrationContext &ctx)
 {
-	if (ctx.targetID != vr::k_unTrackedDeviceIndexInvalid)
-		ResetAndDisableOffsets(ctx.targetID);
-
 	LoadProfile(ctx);
 	ctx.state = CalibrationState::None;
 	collectedSamples.clear();
@@ -738,6 +622,13 @@ void CalibrationTick(double time)
 
 	ctx.timeLastTick = time;
 	vr::VRSystem()->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseRawAndUncalibrated, 0.0f, ctx.devicePoses, vr::k_unMaxTrackedDeviceCount);
+
+	// Before the state machine, and outside it. Every branch below returns early, so anything
+	// hanging off ScanAndApplyProfile only runs while idle - which meant the wizard stopped
+	// updating the instant calibration began, and sat on the detection page watching the sampler's
+	// progress bar instead.
+	UpdateFloorFix(ctx);
+	UpdateWizard(ctx);
 
 	if (ctx.state == CalibrationState::None)
 	{
@@ -771,12 +662,15 @@ void CalibrationTick(double time)
 			!ctx.devicePoses[vr::k_unTrackedDeviceIndex_Hmd].bPoseIsValid)
 		{
 			ctx.state = CalibrationState::None;
-			CalCtx.Log("No tracking HMD found, aborting calibration!\n");
+			ctx.wizard.message = "No tracking headset found.";
 			return;
 		}
 
-		std::string hmdSystem = GetDeviceTrackingSystem(vr::k_unTrackedDeviceIndex_Hmd);
-
+		// Any generic tracker that is reporting a pose, whatever driver it belongs to. Which system
+		// it came from is deliberately not part of this: the calibration fits the relationship
+		// between two spaces from motion alone, so a SlimeVR, PICO or lighthouse tracker are all
+		// the same problem, and one sharing the headset's own tracking system is still a valid
+		// target rather than something to exclude.
 		Detection.Clear();
 		for (uint32_t id = 0; id < vr::k_unMaxTrackedDeviceCount; ++id)
 		{
@@ -791,7 +685,7 @@ void CalibrationTick(double time)
 		if (Detection.candidates.empty())
 		{
 			ctx.state = CalibrationState::None;
-			CalCtx.Log("No trackers from a different tracking system detected, aborting!\n");
+			ctx.wizard.message = "No tracked trackers found - make sure the one on your headset is on and visible.";
 			return;
 		}
 
@@ -803,7 +697,6 @@ void CalibrationTick(double time)
 		}
 
 		Detection.candidateSpeeds.resize(Detection.candidates.size());
-		CalCtx.Log("Move your head around to identify the headset tracker...\n");
 		ctx.state = CalibrationState::Detect;
 		ctx.wantedUpdateInterval = 0.0;
 		return;
@@ -827,7 +720,8 @@ void CalibrationTick(double time)
 			for (size_t i = 0; i < Detection.candidates.size(); i++)
 				Detection.candidateSpeeds[i].push_back(AngularSpeedBetween(curRot[i], Detection.prevRot[i + 1], dt));
 
-			CalCtx.Progress((int) Detection.hmdSpeeds.size(), 40);
+			CalCtx.sampleProgress = (int) Detection.hmdSpeeds.size();
+			CalCtx.sampleTarget = 40;
 		}
 
 		Detection.prevRot.assign(1, hmdRot);
@@ -846,7 +740,7 @@ void CalibrationTick(double time)
 		{
 			Detection.Clear();
 			ctx.state = CalibrationState::None;
-			CalCtx.Log("Didn't detect enough head movement, aborting! Try again and move your head more.\n");
+			ctx.wizard.message = "Not enough head movement to tell the trackers apart - move your head more this time.";
 			return;
 		}
 
@@ -871,7 +765,7 @@ void CalibrationTick(double time)
 		{
 			Detection.Clear();
 			ctx.state = CalibrationState::None;
-			CalCtx.Log("Couldn't clearly identify the headset tracker, aborting! Make sure only the headset tracker moves with your head, then try again.\n");
+			ctx.wizard.message = "Couldn't tell which tracker is on your head - keep the others still while you move.";
 			return;
 		}
 
@@ -880,6 +774,12 @@ void CalibrationTick(double time)
 		BeginSamplingPhase(ctx, targetID);
 		return;
 	}
+
+	// Detection runs straight into sampling, so without a way to hold here the head-movement step
+	// would start collecting while its instructions were still being read - and the samples taken
+	// while standing still are exactly the useless ones.
+	if (ctx.samplingPaused)
+		return;
 
 	auto sample = CollectSample(ctx);
 	if (!sample.valid)
@@ -890,25 +790,22 @@ void CalibrationTick(double time)
 	auto &samples = collectedSamples;
 	samples.push_back(sample);
 
-	CalCtx.Progress(samples.size(), CalCtx.SampleCount());
+	CalCtx.sampleProgress = (int)samples.size();
+	CalCtx.sampleTarget = (int)CalCtx.SampleCount();
 
 	if (samples.size() >= CalCtx.SampleCount())
 	{
-		CalCtx.Log("\n");
 
 		double axisVariance = SecondAxisVariance(samples);
 		if (axisVariance < AxisVarianceThreshold)
 		{
 			if (++coplanarRetries >= 10)
 			{
-				CalCtx.Log("Not enough rotation variety after several attempts, aborting calibration! Previous calibration restored.\n");
+					ctx.wizard.message = "The movements were too flat - try turning your head about different axes, not just side to side.";
 				AbortAndRestoreProfile(ctx);
 				return;
 			}
 
-			char buf[256];
-			snprintf(buf, sizeof buf, "Head movement is too uniform (axis variance %.5f), tilt and turn your head in different directions! Collecting more samples...\n", axisVariance);
-			CalCtx.Log(buf);
 			samples.erase(samples.begin(), samples.begin() + samples.size() / 4);
 			return;
 		}
@@ -924,12 +821,7 @@ void CalibrationTick(double time)
 
 		double calScale = 1.0;
 		ctx.calibratedScale = calScale;
-		ctx.targetModelScale = GetLighthouseModelScale(ctx.targetID);
-
-		ctx.hmdScale = EstimateHmdSpaceScale(samples, calRot, ctx.targetModelScale);
-
-		for (auto &sample : samples)
-			sample.ref.trans /= ctx.hmdScale;
+		ctx.targetModelScale = GetTrackerModelScale(ctx.targetID);
 
 		ctx.calibratedTranslation = CalibrateTranslation(samples, calRot, calScale);
 		Eigen::Vector3d calTransM = ctx.calibratedTranslation * 0.01;
@@ -937,14 +829,11 @@ void CalibrationTick(double time)
 		Eigen::Vector3d hmdToTarget = ComputeRefToTargetOffset(samples, calRot, calTransM, calScale);
 		double rmsError = RetargetingErrorRMS(samples, hmdToTarget, calRot, calTransM, calScale);
 
-		char buf2[256];
-		snprintf(buf2, sizeof buf2, "Calibration residual error (RMS): %.1f mm\n", rmsError * 1000.0);
-		CalCtx.Log(buf2);
 
 		// TODO: this is an problem for future considering automatic calibration fixing.
 		if (rmsError > 0.1)
 		{
-			CalCtx.Log("Calibration quality is too low, aborting! Previous calibration restored. Try again with a slower calibration speed, moving smoothly.\n");
+			ctx.wizard.message = "The result was too noisy to trust - move more slowly and smoothly, and check the tracker is firmly attached.";
 			AbortAndRestoreProfile(ctx);
 			return;
 		}
@@ -952,9 +841,10 @@ void CalibrationTick(double time)
 		ComputeRelativeOffset(ctx, samples, calRot, calTransM, calScale);
 
 		ctx.validProfile = true;
+		ctx.calibrationRmsError = rmsError;
 		SaveProfile(ctx);
-		CalCtx.Log("Finished calibration, profile saved\n");
 
+	
 		if (CalCtx.notificationId != 0) {
 			vr::VRNotifications()->RemoveNotification(CalCtx.notificationId);
 			CalCtx.notificationId = 0;
@@ -974,6 +864,15 @@ void LoadChaperoneBounds()
 	vr::VRChaperoneSetup()->GetLiveCollisionBoundsInfo(nullptr, &quadCount);
 
 	CalCtx.chaperone.geometry.resize(quadCount);
+
+	// Nothing to copy is not the same as having copied nothing - a universe with no boundary would
+	// otherwise be stored as a valid empty one and then written back over a real one later.
+	if (quadCount == 0)
+	{
+		CalCtx.chaperone.valid = false;
+		return;
+	}
+
 	vr::VRChaperoneSetup()->GetLiveCollisionBoundsInfo(&CalCtx.chaperone.geometry[0], &quadCount);
 	vr::VRChaperoneSetup()->GetWorkingStandingZeroPoseToRawTrackingPose(&CalCtx.chaperone.standingCenter);
 	vr::VRChaperoneSetup()->GetWorkingPlayAreaSize(&CalCtx.chaperone.playSpaceSize.v[0], &CalCtx.chaperone.playSpaceSize.v[1]);
@@ -982,9 +881,570 @@ void LoadChaperoneBounds()
 
 void ApplyChaperoneBounds()
 {
+	if (!CalCtx.chaperone.valid)
+		return;
+
+	// Hiding the preview first because a stale one survives the revert otherwise.
+	vr::VRChaperoneSetup()->HideWorkingSetPreview();
 	vr::VRChaperoneSetup()->RevertWorkingCopy();
-	vr::VRChaperoneSetup()->SetWorkingCollisionBoundsInfo(&CalCtx.chaperone.geometry[0], CalCtx.chaperone.geometry.size());
+
+	// Not called at all when there is nothing to set. Handing it a null pointer with a count of
+	// zero is asking an API to be careful about something it has no reason to expect, and an empty
+	// boundary is the normal case here rather than a rare one.
+	if (!CalCtx.chaperone.geometry.empty())
+	{
+		vr::VRChaperoneSetup()->SetWorkingCollisionBoundsInfo(
+			&CalCtx.chaperone.geometry[0], (uint32_t)CalCtx.chaperone.geometry.size());
+	}
 	vr::VRChaperoneSetup()->SetWorkingStandingZeroPoseToRawTrackingPose(&CalCtx.chaperone.standingCenter);
 	vr::VRChaperoneSetup()->SetWorkingPlayAreaSize(CalCtx.chaperone.playSpaceSize.v[0], CalCtx.chaperone.playSpaceSize.v[1]);
+
 	vr::VRChaperoneSetup()->CommitWorkingCopy(vr::EChaperoneConfigFile_Live);
+
+	// Reverting straight after committing is not a no-op: the commit pushes the working copy out to
+	// live, and the revert pulls live back in, which is what makes everything downstream pick the
+	// new bounds up. Without it the record on disk is right and nothing acts on it - which is what
+	// people work around by hand, toggling chaperone settings until the boundary appears.
+	//
+	// Technique from OpenVR-AdvancedSettings (GPL-3.0), MoveCenterTabController::updateChaperoneResetData.
+	vr::VRChaperoneSetup()->RevertWorkingCopy();
+}
+
+// How far a device's tracked origin sits above the surface it is resting on. Empirical per model,
+// and different depending on which way up it is, because the origin is not centred in the shell.
+//
+// Only the two that are actually known. Anything else measures its raw origin, which is a couple of
+// centimetres off and silently so - StartFloorFix says as much rather than pretending otherwise.
+void BuildBoundary(CalibrationContext &ctx, float sizeX, float sizeZ)
+{
+	if (sizeX < 0.5f) sizeX = 0.5f;
+	if (sizeZ < 0.5f) sizeZ = 0.5f;
+
+	// No quads. The universe needs a chaperone record so SteamVR treats it as calibrated and stops
+	// asking for room setup - which is the part that takes SteamVR down on these headsets - but a
+	// boundary we invented would be walls that are not there. An empty one is a real answer: the
+	// record exists, the play space is defined, and nothing is drawn.
+	ctx.chaperone.geometry.clear();
+	ctx.chaperone.playSpaceSize = { sizeX, sizeZ };
+
+	// Left where it is if we already have one, so rebuilding at a different size does not also
+	// move the floor the user just set.
+	if (!ctx.chaperone.valid)
+	{
+		ctx.chaperone.standingCenter = {};
+		ctx.chaperone.standingCenter.m[0][0] = 1.0f;
+		ctx.chaperone.standingCenter.m[1][1] = 1.0f;
+		ctx.chaperone.standingCenter.m[2][2] = 1.0f;
+	}
+
+	ctx.chaperone.valid = true;
+
+	SaveProfile(ctx);
+	ApplyChaperoneBounds();
+}
+
+static constexpr double kPi = 3.14159265358979323846;
+static constexpr double kHalfPi = kPi / 2.0;
+
+static bool FloorModelOffset(uint32_t deviceId, bool faceUp, double &offset)
+{
+	char type[64] = {};
+	auto err = vr::TrackedProp_Success;
+	vr::VRSystem()->GetStringTrackedDeviceProperty(deviceId, vr::Prop_ControllerType_String,
+		type, sizeof(type), &err);
+
+	if (err != vr::TrackedProp_Success)
+		return false;
+
+	if (!strcmp(type, "vive_controller"))
+	{
+		offset = faceUp ? 0.0064 : 0.0316;
+		return true;
+	}
+
+	if (!strcmp(type, "knuckles"))
+	{
+		offset = faceUp ? 0.0311 : 0.034;
+		return true;
+	}
+
+	return false;
+}
+
+void StartFloorFix(CalibrationContext &ctx)
+{
+	auto &fix = ctx.floorFix;
+
+	fix.reset();
+
+	if (!ctx.chaperone.valid)
+	{
+		fix.state = FloorFixState::Failed;
+		fix.message = "No boundary yet - build one first.";
+		return;
+	}
+
+	fix.state = FloorFixState::Measuring;
+	fix.sampleStart = std::chrono::steady_clock::now();
+	fix.secondsLeft = fix.sampleSeconds;
+	fix.message = "Measuring, leave the controller where it is.";
+}
+
+static void AccumulateFloorSample(CalibrationContext::FloorFix::Candidate &c, uint32_t id,
+	const vr::TrackedDevicePose_t &pose)
+{
+	if (id == vr::k_unTrackedDeviceIndexInvalid)
+		return;
+	if (!pose.bPoseIsValid || !pose.bDeviceIsConnected || pose.eTrackingResult != vr::TrackingResult_Running_OK)
+		return;
+
+	const auto &m = pose.mDeviceToAbsoluteTracking.m;
+	double roll = std::atan2((double)m[1][0], (double)m[1][1]);
+
+	c.id = id;
+
+	if (c.samples == 0)
+	{
+		c.y = m[1][3];
+		c.roll = roll;
+	}
+	else
+	{
+		c.y += ((double)m[1][3] - c.y) / (c.samples + 1);
+
+		// Averaged as an angle, not a number: a controller sitting near the wrap point would
+		// otherwise average to roughly the opposite of where it is.
+		double diff = roll - c.roll;
+		if (diff > kPi) diff -= 2.0 * kPi;
+		else if (diff < -kPi) diff += 2.0 * kPi;
+
+		c.roll += diff / (c.samples + 1);
+		if (c.roll > kPi) c.roll -= 2.0 * kPi;
+		else if (c.roll < -kPi) c.roll += 2.0 * kPi;
+	}
+
+	c.samples++;
+}
+
+void UpdateFloorFix(CalibrationContext &ctx)
+{
+	auto &fix = ctx.floorFix;
+
+	if (fix.state != FloorFixState::Measuring)
+		return;
+
+	auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::steady_clock::now() - fix.sampleStart).count();
+
+	int left = fix.sampleSeconds - (int)(elapsed / 1000);
+	fix.secondsLeft = left > 0 ? left : 0;
+
+	uint32_t leftId = vr::VRSystem()->GetTrackedDeviceIndexForControllerRole(vr::TrackedControllerRole_LeftHand);
+	uint32_t rightId = vr::VRSystem()->GetTrackedDeviceIndexForControllerRole(vr::TrackedControllerRole_RightHand);
+
+	if (leftId != vr::k_unTrackedDeviceIndexInvalid)
+		AccumulateFloorSample(fix.left, leftId, ctx.devicePoses[leftId]);
+	if (rightId != vr::k_unTrackedDeviceIndexInvalid)
+		AccumulateFloorSample(fix.right, rightId, ctx.devicePoses[rightId]);
+
+	if (elapsed < fix.sampleSeconds * 1000)
+		return;
+
+	// Decided at the end, on the averages, rather than on whichever happened to be lower at the
+	// first frame - which is how the hand still being lowered wins over the one already down.
+	const CalibrationContext::FloorFix::Candidate *chosen = nullptr;
+
+	if (fix.left.samples > 0 && fix.right.samples > 0)
+		chosen = fix.left.y < fix.right.y ? &fix.left : &fix.right;
+	else if (fix.left.samples > 0)
+		chosen = &fix.left;
+	else if (fix.right.samples > 0)
+		chosen = &fix.right;
+
+	if (!chosen)
+	{
+		fix.state = FloorFixState::Failed;
+		fix.message = "No tracked controller found.";
+		return;
+	}
+
+	fix.referenceDevice = chosen->id;
+
+	bool faceUp = std::abs(chosen->roll) <= kHalfPi;
+	bool known = FloorModelOffset(fix.referenceDevice, faceUp, fix.modelOffset);
+
+	// devicePoses are sampled in TrackingUniverseRawAndUncalibrated, and the standing pose is the
+	// standing origin expressed in that same raw space - so the floor is simply where the device
+	// is, less however far its origin sits above the surface it is lying on.
+	double floorY = chosen->y - fix.modelOffset;
+	double shift = floorY - ctx.chaperone.standingCenter.m[1][3];
+
+	// Assigned, not accumulated. The measurement is an absolute height in raw space, so adding it
+	// to whatever was already there would double the correction every time this is run.
+	ctx.chaperone.standingCenter.m[1][3] = (float)floorY;
+
+	SaveProfile(ctx);
+	ApplyChaperoneBounds();
+
+	char buf[256];
+	snprintf(buf, sizeof buf,
+		"Floor moved %+.1f mm using the %s controller (at %.1f mm, %s offset %.1f mm%s).",
+		shift * 1000.0, chosen == &fix.left ? "left" : "right", chosen->y * 1000.0,
+		faceUp ? "face-up" : "face-down", fix.modelOffset * 1000.0,
+		known ? "" : ", model unknown so assumed zero");
+
+	fix.state = FloorFixState::Done;
+	fix.message = buf;
+}
+
+const char *WizardPoseInstruction(const CalibrationContext &ctx)
+{
+	if (ctx.state == CalibrationState::Detect)
+		return "Move your head around so the headset tracker can be identified.";
+
+	switch (ctx.wizard.poseStep)
+	{
+	case 0:  return "Slowly turn your head to the left.";
+	case 1:  return "Now slowly back to the right.";
+	case 2:  return "Back to the centre.";
+	default: return "Now slowly look up, then back down.";
+	}
+}
+
+double WizardStandingHeight(const CalibrationContext &ctx)
+{
+	const auto &m = ctx.devicePoses[vr::k_unTrackedDeviceIndex_Hmd].mDeviceToAbsoluteTracking.m;
+	return (double)m[1][3] - (double)ctx.chaperone.standingCenter.m[1][3];
+}
+
+void WizardAdjustHeight(CalibrationContext &ctx, double deltaMeters)
+{
+	// The head is where it is, so a height that reads wrong means the floor is in the wrong place -
+	// and raising the reported height means lowering the floor.
+	ctx.chaperone.standingCenter.m[1][3] -= (float)deltaMeters;
+
+	SaveProfile(ctx);
+	ApplyChaperoneBounds();
+}
+
+static void WizardRecenter(CalibrationContext &ctx)
+{
+	const auto &m = ctx.devicePoses[vr::k_unTrackedDeviceIndex_Hmd].mDeviceToAbsoluteTracking.m;
+
+	// Yaw only. Pitch and roll of the head are how someone happens to be holding it, not where they
+	// want the room to face, and folding them in would tilt the whole play space.
+	double yaw = std::atan2((double)m[0][2], (double)m[2][2]);
+	float c = (float)std::cos(yaw), s = (float)std::sin(yaw);
+
+	float floorY = ctx.chaperone.standingCenter.m[1][3];
+
+	ctx.chaperone.standingCenter = {};
+	ctx.chaperone.standingCenter.m[0][0] = c;
+	ctx.chaperone.standingCenter.m[0][2] = s;
+	ctx.chaperone.standingCenter.m[1][1] = 1.0f;
+	ctx.chaperone.standingCenter.m[2][0] = -s;
+	ctx.chaperone.standingCenter.m[2][2] = c;
+
+	// Height is kept - it was measured off the floor and has nothing to do with where the centre is.
+	ctx.chaperone.standingCenter.m[0][3] = m[0][3];
+	ctx.chaperone.standingCenter.m[1][3] = floorY;
+	ctx.chaperone.standingCenter.m[2][3] = m[2][3];
+
+	SaveProfile(ctx);
+	ApplyChaperoneBounds();
+}
+
+bool WizardCountdown(const CalibrationContext &ctx, int &secondsLeft, const char *&caption)
+{
+	switch (ctx.wizard.page)
+	{
+	case WizardPage::PoseSampling:
+		secondsLeft = ctx.wizard.secondsLeft;
+		caption = WizardPoseInstruction(ctx);
+		return true;
+
+	case WizardPage::FloorSampling:
+		secondsLeft = ctx.floorFix.secondsLeft;
+		caption = "Leave the controller where it is.";
+		return true;
+
+	case WizardPage::RecenterSampling:
+		secondsLeft = ctx.wizard.secondsLeft;
+		caption = "Hold still.";
+		return true;
+
+	default:
+		return false;
+	}
+}
+
+void StartWizard(CalibrationContext &ctx)
+{
+	ctx.wizard.reset();
+	ctx.wizard.page = WizardPage::Intro;
+	ctx.floorFix.reset();
+	ctx.samplingPaused = false;
+}
+
+void WizardBack(CalibrationContext &ctx)
+{
+	auto &wiz = ctx.wizard;
+
+	switch (wiz.page)
+	{
+	case WizardPage::DetectIntro:
+		wiz.page = WizardPage::Intro;
+		break;
+
+	case WizardPage::TrackerFound:
+	case WizardPage::PoseIntro:
+		// Backing out abandons the run rather than leaving a paused sampler holding a target that
+		// the next attempt would re-detect anyway. Rejecting the tracker lands here too - there is
+		// nothing to keep from a run aimed at the wrong device.
+		ctx.samplingPaused = false;
+		ctx.state = CalibrationState::None;
+		wiz.message.clear();
+		wiz.page = WizardPage::DetectIntro;
+		break;
+
+	case WizardPage::Result:
+		wiz.page = WizardPage::Intro;
+		break;
+
+	case WizardPage::FloorIntro:
+		wiz.page = WizardPage::Result;
+		break;
+
+	case WizardPage::FloorResult:
+		ctx.floorFix.reset();
+		wiz.page = WizardPage::FloorIntro;
+		break;
+
+	case WizardPage::RecenterIntro:
+		wiz.page = WizardPage::FloorResult;
+		break;
+
+	default:
+		break;
+	}
+}
+
+void WizardNext(CalibrationContext &ctx)
+{
+	auto &wiz = ctx.wizard;
+
+	switch (wiz.page)
+	{
+	case WizardPage::Intro:
+		wiz.page = WizardPage::DetectIntro;
+		break;
+
+	case WizardPage::TrackerFound:
+		wiz.page = WizardPage::PoseIntro;
+		break;
+
+	case WizardPage::PoseIntro:
+	{
+		ctx.samplingPaused = false;
+		wiz.message.clear();
+
+		// Spread over however long the sampler will take: ticks run at 20 Hz, so the sample target
+		// is its own rough duration. Floored at two seconds so a small target still leaves time to
+		// read each instruction and act on it.
+		int totalSeconds = ctx.sampleTarget > 0 ? (int)(ctx.sampleTarget * 0.05) : 8;
+		wiz.poseStepSeconds = max(2, totalSeconds / wiz.poseSteps);
+
+		wiz.page = WizardPage::PoseSampling;
+		wiz.poseStep = 0;
+		wiz.stepStart = std::chrono::steady_clock::now();
+		wiz.secondsLeft = wiz.poseStepSeconds;
+		break;
+	}
+
+	case WizardPage::DetectIntro:
+		wiz.page = WizardPage::Detecting;
+		wiz.message.clear();
+
+		ctx.sampleProgress = 0;
+		ctx.sampleTarget = 40;
+
+		StartCalibration();
+		break;
+
+	case WizardPage::Result:
+		// Anything above five millimetres of residual is worth a second look, so the confirm is
+		// raised rather than the page simply advancing.
+		if (ctx.calibrationRmsError > 0.005 && !wiz.confirmPoorResult)
+		{
+			wiz.confirmPoorResult = true;
+			return;
+		}
+
+		wiz.confirmPoorResult = false;
+		wiz.page = WizardPage::FloorIntro;
+		break;
+
+	case WizardPage::FloorIntro:
+		// The empty record goes in before the floor is measured, so there is something calibrated
+		// for the floor to be written into.
+		BuildBoundary(ctx);
+
+		wiz.page = WizardPage::FloorSampling;
+		StartFloorFix(ctx);
+		break;
+
+	case WizardPage::FloorResult:
+		wiz.page = WizardPage::RecenterIntro;
+		break;
+
+	case WizardPage::RecenterIntro:
+		wiz.page = WizardPage::RecenterSampling;
+		wiz.stepStart = std::chrono::steady_clock::now();
+		wiz.secondsLeft = wiz.recenterSeconds;
+		break;
+
+	case WizardPage::Done:
+		wiz.reset();
+		break;
+
+	default:
+		break;
+	}
+}
+
+void UpdateWizard(CalibrationContext &ctx)
+{
+	auto &wiz = ctx.wizard;
+
+	auto elapsedMs = [&wiz]() {
+		return (int)std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::steady_clock::now() - wiz.stepStart).count();
+	};
+
+	switch (wiz.page)
+	{
+	case WizardPage::Detecting:
+		// Detection hands straight over to sampling, so the sampler is held while its instructions
+		// are read rather than collecting stationary samples behind the page.
+		if (ctx.state == CalibrationState::Sampling)
+		{
+			ctx.samplingPaused = true;
+
+			std::string model = GetDeviceModelNumber(ctx.targetID);
+			wiz.trackerLabel = model.empty()
+				? ctx.trackerSerial
+				: model + "  (" + ctx.trackerSerial + ")";
+
+			wiz.page = WizardPage::TrackerFound;
+		}
+		else if (ctx.state == CalibrationState::None)
+		{
+			// Detection gave up. Back to its own instructions rather than out of the wizard, so
+			// the reason is on screen and trying again is one press.
+			wiz.page = WizardPage::DetectIntro;
+		}
+		break;
+
+	case WizardPage::PoseSampling:
+	{
+		// The four movements are timed, so the countdown on screen is a real one. The sampler runs
+		// underneath the whole time and finishes when it has what it needs - which is what actually
+		// ends this page.
+		int elapsed = elapsedMs();
+		int left = wiz.poseStepSeconds - elapsed / 1000;
+		wiz.secondsLeft = left > 0 ? left : 0;
+
+		if (elapsed >= wiz.poseStepSeconds * 1000 && wiz.poseStep + 1 < wiz.poseSteps)
+		{
+			wiz.poseStep++;
+			wiz.stepStart = std::chrono::steady_clock::now();
+			wiz.secondsLeft = wiz.poseStepSeconds;
+		}
+
+		// An abort leaves a reason behind; a success does not. Dropping straight out of the wizard
+		// on failure is how a run that gave up looked like it had simply finished.
+		if (ctx.state == CalibrationState::None)
+			wiz.page = wiz.message.empty() ? WizardPage::Result : WizardPage::PoseIntro;
+
+		break;
+	}
+
+	case WizardPage::FloorSampling:
+		if (ctx.floorFix.state == FloorFixState::Done || ctx.floorFix.state == FloorFixState::Failed)
+			wiz.page = WizardPage::FloorResult;
+		break;
+
+	case WizardPage::RecenterSampling:
+	{
+		int elapsed = elapsedMs();
+		int left = wiz.recenterSeconds - elapsed / 1000;
+		wiz.secondsLeft = left > 0 ? left : 0;
+
+		if (elapsed >= wiz.recenterSeconds * 1000)
+		{
+			WizardRecenter(ctx);
+			wiz.page = WizardPage::Done;
+		}
+		break;
+	}
+
+	default:
+		break;
+	}
+}
+
+// The headset reports a fresh universe id every session - measured directly in the driver log, a
+// different one each launch - so a boundary saved against one is looked up next time under a key
+// that never existed again. The profile is therefore the master copy, and SteamVR's per-universe
+// record is written from it.
+//
+// Nothing here listens to chaperone events, deliberately. Committing raises the same events the
+// user finishing room setup raises, so reacting to them means reacting to ourselves: read our own
+// bounds back, write them out, raise the events again. That oscillates between two standing poses
+// rather than settling, which is visible as the floor flicking between two heights. Writing on our
+// own state transition instead cannot feed back, because nothing SteamVR reports can trigger it.
+void UpdateBoundary(CalibrationContext &ctx, bool overrideActive)
+{
+	if (!ctx.enabled)
+	{
+		ctx.chaperone.appliedForOverride = false;
+		return;
+	}
+
+	// Written on the transition into an active override, into whichever universe SteamVR is in at
+	// that moment. Not once per session and not tied to any particular id: the headset generates a
+	// new universe each launch, so there is nothing stable to key on and nothing to be gained by
+	// arguing with it - the record just goes wherever we are.
+	// Nothing is written while calibrating or while the wizard is up. Calibration switches the
+	// override off and on again as part of its own work, and each of those transitions would
+	// otherwise stamp the stored play-space pose into the live universe - which lands as the view
+	// jumping somewhere else in the middle of a step. The wizard sets the play space itself, at the
+	// point it means to.
+	if (ctx.state != CalibrationState::None || ctx.wizard.page != WizardPage::None)
+		return;
+
+	if (!overrideActive)
+	{
+		ctx.chaperone.appliedForOverride = false;
+	}
+	else if (!ctx.chaperone.appliedForOverride && ctx.chaperone.valid)
+	{
+		ctx.chaperone.appliedForOverride = true;
+		ApplyChaperoneBounds();
+	}
+
+	// Copied out of whatever universe we started in, once, and only when the profile has nothing of
+	// its own yet. Verbatim: the numbers are in raw tracking space, which does not move when the
+	// universe id does, so the same values put the boundary in the same physical place.
+	if (!ctx.chaperone.seeded)
+	{
+		ctx.chaperone.seeded = true;
+
+		if (!ctx.chaperone.valid)
+		{
+			LoadChaperoneBounds();
+			if (ctx.chaperone.valid)
+				SaveProfile(ctx);
+		}
+	}
 }
