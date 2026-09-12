@@ -6,8 +6,8 @@
 ;--------------------------------
 ; General Configuration
 
-!define APP_VERSION "2.4.0"
-!define APP_VERSION_META "2.4.0.0"
+!define APP_VERSION "10.0.0"
+!define APP_VERSION_META "10.0.0.0"
 !define APP_NAME "OpenVR-SpaceOverride"
 
 !define INSTALL_DIR "$PROGRAMFILES64\${APP_NAME}"
