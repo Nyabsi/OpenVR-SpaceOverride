@@ -11,9 +11,9 @@
 !define APP_NAME "OpenVR-SpaceOverride"
 
 !define INSTALL_DIR "$PROGRAMFILES64\${APP_NAME}"
-!define LICENSE_FILE "../bin/LICENSE.txt"
-!define FILES_DIR "../bin/"
-!define DRIVER_DIR "driver"
+!define LICENSE_FILE "../../bin/LICENSE.txt"
+!define FILES_DIR "../../bin/"
+!define DRIVER_DIR "../../spaceoverride"
 
 Name "${APP_NAME}"
 OutFile "${APP_NAME}_Installer.exe"

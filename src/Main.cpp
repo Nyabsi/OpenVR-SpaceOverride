@@ -23,7 +23,7 @@
 #include <openvr.h>
 
 #include "VulkanRenderer.h"
-#include "VulkanUtils.h"
+#include "VulkanHelper.h"
 
 #include "ImGuiWindow.h"
 

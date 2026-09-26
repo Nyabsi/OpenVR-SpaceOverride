@@ -26,14 +26,14 @@ target_include_directories(vulkan INTERFACE ${Vulkan_INCLUDE_DIRS})
 add_library(ImGui STATIC
     ${ImGui_ROOT}/backends/imgui_impl_vulkan.cpp
     ${ImGui_ROOT}/backends/imgui_impl_sdl3.cpp
-	${CMAKE_SOURCE_DIR}/src/overlay/ImGui/imgui_impl_openvr.cpp
+	${CMAKE_SOURCE_DIR}/src/extension/ImGui/backends/imgui_impl_openvr.cpp
     ${ImGui_ROOT}/imgui.cpp
 	${ImGui_ROOT}/imgui_draw.cpp
 	${ImGui_ROOT}/imgui_tables.cpp
 	${ImGui_ROOT}/imgui_widgets.cpp
 )
 
-target_include_directories(ImGui PUBLIC ${ImGui_ROOT} ${CMAKE_SOURCE_DIR}/src/overlay/ImGui)
+target_include_directories(ImGui PUBLIC ${ImGui_ROOT} ${CMAKE_SOURCE_DIR}/src/extension/ImGui/backends)
 target_link_libraries(ImGui PUBLIC SDL3::SDL3 vulkan OpenVR::API)
 
 add_library(Eigen INTERFACE)

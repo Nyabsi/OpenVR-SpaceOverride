@@ -27,22 +27,28 @@ add_subdirectory(3rdparty)
 message(STATUS "ENABLE_VULKAN_VALIDATION = ${ENABLE_VULKAN_VALIDATION}")
 
 add_executable(OpenVR-SpaceOverride
-    "src/overlay/Main.cpp"
-    "src/overlay/VulkanRenderer.cpp"
-    "src/overlay/ImGuiWindow.cpp"
-    "src/overlay/Calibration.cpp"
-    "src/overlay/Configuration.cpp"
-    "src/overlay/IPCClient.cpp"
-    "src/overlay/UserInterface.cpp"
+    "src/Main.cpp"
+    "src/core/Calibration.cpp"
+    "src/core/Configuration.cpp"
+    "src/core/ipc/IPCClient.cpp"
     "src/overlay/EmbeddedFiles.cpp"
+    "src/overlay/ImGuiWindow.cpp"
+    "src/overlay/UserInterface.cpp"
+    "src/renderer/VulkanRenderer.cpp"
 )
 
 target_compile_features(OpenVR-SpaceOverride PUBLIC cxx_std_20)
 
 target_include_directories(OpenVR-SpaceOverride
     PRIVATE
-        "${CMAKE_SOURCE_DIR}/include/overlay"
-        "${CMAKE_SOURCE_DIR}/include/shared"
+        "${CMAKE_SOURCE_DIR}/src/core"
+        "${CMAKE_SOURCE_DIR}/src/core/ipc"
+        "${CMAKE_SOURCE_DIR}/src/extension/ImGui/backends"
+        "${CMAKE_SOURCE_DIR}/src/extension/OpenVR"
+        "${CMAKE_SOURCE_DIR}/src/helper"
+        "${CMAKE_SOURCE_DIR}/src/overlay"
+        "${CMAKE_SOURCE_DIR}/src/renderer"
+        "${CMAKE_SOURCE_DIR}/src/shared"
 )
 
 target_compile_definitions(OpenVR-SpaceOverride
@@ -86,8 +92,8 @@ add_library(driver_spaceoverride SHARED
 target_compile_features(driver_spaceoverride PRIVATE cxx_std_20)
 
 target_include_directories(driver_spaceoverride PRIVATE
-    "${CMAKE_SOURCE_DIR}/include/driver"
-    "${CMAKE_SOURCE_DIR}/include/shared"
+    "${CMAKE_SOURCE_DIR}/src/driver"
+    "${CMAKE_SOURCE_DIR}/src/shared"
 )
 
 target_link_libraries(driver_spaceoverride PRIVATE
