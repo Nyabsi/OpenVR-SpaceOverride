@@ -3,8 +3,6 @@
 *.lo
 *.o
 
-out/
-
 # Precompiled Headers
 *.gch
 *.pch
@@ -30,10 +28,14 @@ out/
 
 # Build output
 cmake-build-*
+build/
+out/
+bin/
+
+# Packaged distributables (packaging/build.sh)
+dist/
 
 # IDE-specific stuff:
 .idea/
 .vs/
-
-# Build Artifacts
-build
+.vscode/

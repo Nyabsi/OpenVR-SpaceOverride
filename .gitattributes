@@ -1,0 +1,10 @@
+* text=auto eol=lf
+
+*.dll binary
+*.lib binary
+*.so* binary
+
+*.png binary
+*.ico binary
+
+src/overlay/EmbeddedFiles.cpp linguist-generated=true -diff
