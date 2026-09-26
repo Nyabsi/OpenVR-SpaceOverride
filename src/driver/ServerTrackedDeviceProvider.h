@@ -4,7 +4,6 @@
 
 #include "IPCServer.h"
 #include "OneEuroFilter.h"
-#include "KalmanFilter.h"
 
 #include <openvr_driver.h>
 
