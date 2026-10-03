@@ -2,94 +2,88 @@
 
 #pragma once
 
-#include <cstdint>
+#include <stdint.h>
 
 #ifndef _OPENVR_API
 #include <openvr_driver.h>
 #endif
 
-#define OPENVR_SPACECALIBRATOR_PIPE_NAME "\\\\.\\pipe\\OpenVRSpaceOverrideCom"
+namespace protocol {
+    inline constexpr uint32_t Version = 10;
 
-namespace protocol
-{
-	const uint32_t Version = 10;
+#ifdef _WIN32
+    inline constexpr char PipeName[] = "\\\\.\\pipe\\OpenVRSpaceOverrideCom";
+#else
+    inline constexpr char SocketName[] = "OpenVRSpaceOverrideCom";
+#endif
 
-	enum RequestType
-	{
-		RequestInvalid,
-		RequestHandshake,
-		RequestSetHmdTracker,
-		RequestSetSlamSync,
-		RequestSetOneEuro,
-	};
+    enum RequestType {
+        RequestType_Invalid,
+        RequestType_Handshake,
+        RequestType_SetHmdTracker,
+        RequestType_SetSlamSync,
+        RequestType_SetOneEuro,
+    };
 
-	enum ResponseType
-	{
-		ResponseInvalid,
-		ResponseHandshake,
-		ResponseSuccess,
-	};
+    enum ResponseType {
+        ResponseType_Invalid,
+        ResponseType_Handshake,
+        ResponseType_Success,
+    };
 
-	struct Protocol
-	{
-		uint32_t version = Version;
-	};
+    struct Protocol {
+        uint32_t version = Version;
+    };
 
-	struct SetHmdTracker
-	{
-		uint32_t hmdID;
-		uint32_t trackerID;
-		bool enabled;
-		bool slamFallback;
-		bool hideTracker;
-		float predictionTime;
-		vr::HmdQuaternion_t offsetRotation;
-		vr::HmdVector3d_t offsetTranslation;
-	};
+    struct SetHmdTracker {
+        uint32_t hmd_id;
+        uint32_t tracker_id;
+        bool enabled;
+        bool slam_fallback;
+        bool hide_tracker;
+        float prediction_time;
+        vr::HmdQuaternion_t offset_rotation;
+        vr::HmdVector3d_t offset_translation;
+    };
 
-	struct SetSlamSync
-	{
-		uint32_t openVRID;
-		bool enabled;
-	};
+    struct SetSlamSync {
+        uint32_t device_id;
+        bool enabled;
+    };
 
-	struct OneEuroParams
-	{
-		double minCutoff;
-		double beta;
-		double dCutoff;
-	};
+    struct OneEuroParams {
+        double min_cutoff;
+        double beta;
+        double d_cutoff;
+    };
 
-	struct SetOneEuro
-	{
-		bool headEnabled;
-		OneEuroParams head;
-		OneEuroParams drift;
-	};
+    struct SetOneEuro {
+        bool head_enabled;
+        OneEuroParams head;
+        OneEuroParams drift;
+    };
 
-	struct Request
-	{
-		RequestType type;
+    struct Request {
+        RequestType type;
 
-		union {
-			SetHmdTracker setHmdTracker;
-			SetSlamSync setSlamSync;
-			SetOneEuro setOneEuro;
-		};
+        union {
+            SetHmdTracker set_hmd_tracker;
+            SetSlamSync set_slam_sync;
+            SetOneEuro set_one_euro;
+        };
 
-		Request() : type(RequestInvalid) { }
-		Request(RequestType type) : type(type) { }
-	};
+        Request() : type(RequestType_Invalid) {}
+        explicit Request(RequestType type) : type(type) {}
+    };
 
-	struct Response
-	{
-		ResponseType type;
+    struct Response {
+        ResponseType type;
 
-		union {
-			Protocol protocol;
-		};
+        union {
+            Protocol protocol;
+        };
 
-		Response() : type(ResponseInvalid) { }
-		Response(ResponseType type) : type(type) { }
-	};
+        Response() : type(ResponseType_Invalid) {}
+        explicit Response(ResponseType type) : type(type) {}
+    };
 }

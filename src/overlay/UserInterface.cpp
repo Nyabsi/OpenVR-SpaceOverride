@@ -579,7 +579,7 @@ void UserInterface::Render(bool runningInOverlay)
 				ImGui::Text("minCutoff");
 				ImGui::SameLine(170);
 				ImGui::SetNextItemWidth(-1);
-				c |= ImGui::SliderScalar("##minCutoff", ImGuiDataType_Double, &p.minCutoff, &cutoffMin, &cutoffMax, "%.3f Hz");
+				c |= ImGui::SliderScalar("##minCutoff", ImGuiDataType_Double, &p.min_cutoff, &cutoffMin, &cutoffMax, "%.3f Hz");
 				ImGui::SetItemTooltip(
 					"How steady things look when you are not moving.\n"
 					"Drag left to remove shaking for a calmer image; drag right if things start to feel laggy or floaty."
@@ -597,7 +597,7 @@ void UserInterface::Render(bool runningInOverlay)
 				ImGui::Text("dCutoff");
 				ImGui::SameLine(170);
 				ImGui::SetNextItemWidth(-1);
-				c |= ImGui::SliderScalar("##dCutoff", ImGuiDataType_Double, &p.dCutoff, &cutoffMin, &cutoffMax, "%.3f Hz");
+				c |= ImGui::SliderScalar("##dCutoff", ImGuiDataType_Double, &p.d_cutoff, &cutoffMin, &cutoffMax, "%.3f Hz");
 				ImGui::SetItemTooltip(
 					"Most people can leave this alone.\n"
 					"It fine-tunes how the smoothing reacts as your movement speed changes."
@@ -749,7 +749,7 @@ void UserInterface::Render(bool runningInOverlay)
 		if (ImGui::BeginTabItem("About"))
 		{
 			ImGui::Text("");
-			ImGui::Text("OpenVR-SpaceOverride v" SPACECAL_VERSION_STRING);
+			ImGui::Text("OpenVR-SpaceOverride v" SPACEOVERRIDE_VERSION_STRING);
 			ImGui::Text("");
 
 			ImGui::TextColored(ImColor(0.5f, 0.5f, 0.5f), "by Nyabsi");

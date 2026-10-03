@@ -97,9 +97,9 @@ static void ParseProfile(CalibrationContext &ctx, std::istream &stream)
 		if (!obj[key].is<picojson::object>())
 			return;
 		auto o = obj[key].get<picojson::object>();
-		if (o["minCutoff"].is<double>()) out.minCutoff = o["minCutoff"].get<double>();
+		if (o["minCutoff"].is<double>()) out.min_cutoff = o["minCutoff"].get<double>();
 		if (o["beta"].is<double>())      out.beta = o["beta"].get<double>();
-		if (o["dCutoff"].is<double>())   out.dCutoff = o["dCutoff"].get<double>();
+		if (o["dCutoff"].is<double>())   out.d_cutoff = o["dCutoff"].get<double>();
 	};
 
 	ctx.headFilterEnabled = obj["headFilterEnabled"].is<bool>() ? obj["headFilterEnabled"].get<bool>() : true;
@@ -199,9 +199,9 @@ static void WriteProfile(CalibrationContext &ctx, std::ostream &out)
 
 	auto saveOneEuro = [](const protocol::OneEuroParams &p) {
 		picojson::object o;
-		o["minCutoff"].set<double>(p.minCutoff);
+		o["minCutoff"].set<double>(p.min_cutoff);
 		o["beta"].set<double>(p.beta);
-		o["dCutoff"].set<double>(p.dCutoff);
+		o["dCutoff"].set<double>(p.d_cutoff);
 		return o;
 	};
 	profile["headFilter"].set<picojson::object>(saveOneEuro(ctx.headFilterParams));

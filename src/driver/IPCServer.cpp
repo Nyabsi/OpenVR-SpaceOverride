@@ -1,243 +1,53 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 #include "IPCServer.h"
+
 #include "Logging.h"
 #include "ServerTrackedDeviceProvider.h"
 
-void IPCServer::HandleRequest(const protocol::Request &request, protocol::Response &response)
+auto IPCServer::HandleRequest(const protocol::Request& request, protocol::Response& response) -> void
 {
-	switch (request.type)
-	{
-	case protocol::RequestHandshake:
-		response.type = protocol::ResponseHandshake;
-		response.protocol.version = protocol::Version;
-		break;
+    switch (request.type)
+    {
+    case protocol::RequestType_Handshake:
+        response.type = protocol::ResponseType_Handshake;
+        response.protocol.version = protocol::Version;
+        break;
 
-	case protocol::RequestSetHmdTracker:
-		driver->SetHmdTracker(request.setHmdTracker);
-		response.type = protocol::ResponseSuccess;
-		break;
+    case protocol::RequestType_SetHmdTracker:
+        driver_->SetHmdTracker(request.set_hmd_tracker);
+        response.type = protocol::ResponseType_Success;
+        break;
 
-	case protocol::RequestSetSlamSync:
-		driver->SetSlamSync(request.setSlamSync);
-		response.type = protocol::ResponseSuccess;
-		break;
+    case protocol::RequestType_SetSlamSync:
+        driver_->SetSlamSync(request.set_slam_sync);
+        response.type = protocol::ResponseType_Success;
+        break;
 
-	case protocol::RequestSetOneEuro:
-		driver->SetOneEuro(request.setOneEuro);
-		response.type = protocol::ResponseSuccess;
-		break;
+    case protocol::RequestType_SetOneEuro:
+        driver_->SetOneEuro(request.set_one_euro);
+        response.type = protocol::ResponseType_Success;
+        break;
 
-	default:
-		LOG("Invalid IPC request: %d", request.type);
-		break;
-	}
+    default:
+        LOG("Invalid IPC request: {}", static_cast<int>(request.type));
+        response.type = protocol::ResponseType_Invalid;
+        break;
+    }
 }
 
-IPCServer::~IPCServer()
+auto IPCServer::Run() -> void
 {
-	Stop();
+    stop_ = false;
+    main_thread_ = std::thread(&IPCServer::RunThread, this);
 }
 
-void IPCServer::Run()
+auto IPCServer::Stop() -> void
 {
-	mainThread = std::thread(RunThread, this);
-}
+    if (!main_thread_.joinable())
+        return;
 
-void IPCServer::Stop()
-{
-	TRACE("IPCServer::Stop()");
-	if (!running)
-		return;
-
-	stop = true;
-	SetEvent(connectEvent);
-	mainThread.join();
-	running = false;
-	TRACE("IPCServer::Stop() finished");
-}
-
-IPCServer::PipeInstance *IPCServer::CreatePipeInstance(HANDLE pipe)
-{
-	// The parentheses matter: without them the OVERLAPPED is left as heap garbage, and ReadFileEx
-	// refuses it. The MSDN sample this came from allocated with GlobalAlloc(GPTR), which zeroes.
-	auto pipeInst = new PipeInstance();
-	pipeInst->pipe = pipe;
-	pipeInst->server = this;
-	pipes.insert(pipeInst);
-	return pipeInst;
-}
-
-void IPCServer::ClosePipeInstance(PipeInstance *pipeInst)
-{
-	DisconnectNamedPipe(pipeInst->pipe);
-	CloseHandle(pipeInst->pipe);
-	pipes.erase(pipeInst);
-	delete pipeInst;
-}
-
-void IPCServer::RunThread(IPCServer *_this)
-{
-	_this->running = true;
-	LPCTSTR pipeName = TEXT(OPENVR_SPACECALIBRATOR_PIPE_NAME);
-
-	HANDLE connectEvent = _this->connectEvent = CreateEvent(0, TRUE, TRUE, 0);
-	if (!connectEvent)
-	{
-		LOG("CreateEvent failed in RunThread. Error: %d", GetLastError());
-		return;
-	}
-
-	OVERLAPPED connectOverlap;
-	connectOverlap.hEvent = connectEvent;
-
-	HANDLE nextPipe;
-	BOOL connectPending = CreateAndConnectInstance(&connectOverlap, nextPipe);
-
-	while (!_this->stop)
-	{
-		DWORD wait = WaitForSingleObjectEx(connectEvent, INFINITE, TRUE);
-
-		if (_this->stop)
-		{
-			break;
-		}
-		else if (wait == 0)
-		{
-			// When connectPending is false, the last call to CreateAndConnectInstance
-			// picked up a connected client and triggered this event, so we can simply
-			// create a new pipe instance for it. If true, the client was still pending
-			// connection when CreateAndConnectInstance returned, so this event was triggered
-			// internally and we need to flush out the result, or something like that.
-			if (connectPending)
-			{
-				DWORD bytesConnect;
-				BOOL success = GetOverlappedResult(nextPipe, &connectOverlap, &bytesConnect, FALSE);
-				if (!success)
-				{
-					LOG("GetOverlappedResult failed in RunThread. Error: %d", GetLastError());
-					return;
-				}
-			}
-
-			LOG("IPC client connected");
-
-			auto pipeInst = _this->CreatePipeInstance(nextPipe);
-			CompletedWriteCallback(0, sizeof protocol::Response, (LPOVERLAPPED) pipeInst);
-
-			connectPending = CreateAndConnectInstance(&connectOverlap, nextPipe);
-		}
-		else if (wait != WAIT_IO_COMPLETION)
-		{
-			printf("WaitForSingleObjectEx failed in RunThread. Error %d", GetLastError());
-			return;
-		}
-	}
-
-	for (auto &pipeInst : _this->pipes)
-	{
-		_this->ClosePipeInstance(pipeInst);
-	}
-	_this->pipes.clear();
-}
-
-BOOL IPCServer::CreateAndConnectInstance(LPOVERLAPPED overlap, HANDLE &pipe)
-{
-	pipe = CreateNamedPipe(
-		TEXT(OPENVR_SPACECALIBRATOR_PIPE_NAME),
-		PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-		PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
-		PIPE_UNLIMITED_INSTANCES,
-		sizeof protocol::Request,
-		sizeof protocol::Response,
-		1000,
-		0
-	);
-
-	if (pipe == INVALID_HANDLE_VALUE)
-	{
-		LOG("CreateNamedPipe failed. Error: %d", GetLastError());
-		return FALSE;
-	}
-
-	ConnectNamedPipe(pipe, overlap);
-
-	switch(GetLastError())
-	{
-	case ERROR_IO_PENDING:
-		// Mark a pending connection by returning true, and when the connection
-		// completes an event will trigger automatically.
-		return TRUE;
-
-	case ERROR_PIPE_CONNECTED:
-		// Signal the event loop that a client is connected.
-		if (SetEvent(overlap->hEvent))
-			return FALSE;
-	}
-
-	LOG("ConnectNamedPipe failed. Error: %d", GetLastError());
-	return FALSE;
-}
-
-void IPCServer::CompletedReadCallback(DWORD err, DWORD bytesRead, LPOVERLAPPED overlap)
-{
-	PipeInstance *pipeInst = (PipeInstance *) overlap;
-	BOOL success = FALSE;
-
-	if (err == 0 && bytesRead > 0)
-	{
-		pipeInst->server->HandleRequest(pipeInst->request, pipeInst->response);
-		success = WriteFileEx(
-			pipeInst->pipe,
-			&pipeInst->response,
-			sizeof protocol::Response,
-			overlap,
-			(LPOVERLAPPED_COMPLETION_ROUTINE) CompletedWriteCallback
-		);
-	}
-
-	if (!success)
-	{
-		if (err == ERROR_BROKEN_PIPE)
-			LOG("IPC client disconnecting normally");
-		else if (err != 0)
-			LOG("IPC read failed, error: %d, bytesRead: %d", err, bytesRead);
-		else
-			// err is the status of the read that just completed, not of the write we tried to
-			// start - reporting it here is how this stayed unexplained.
-			LOG("IPC WriteFileEx failed, error: %d", GetLastError());
-
-		pipeInst->server->ClosePipeInstance(pipeInst);
-	}
-}
-
-void IPCServer::CompletedWriteCallback(DWORD err, DWORD bytesWritten, LPOVERLAPPED overlap)
-{
-	PipeInstance *pipeInst = (PipeInstance *) overlap;
-	BOOL success = FALSE;
-
-	if (err == 0 && bytesWritten == sizeof protocol::Response)
-	{
-		success = ReadFileEx(
-			pipeInst->pipe,
-			&pipeInst->request,
-			sizeof protocol::Request,
-			overlap,
-			(LPOVERLAPPED_COMPLETION_ROUTINE) CompletedReadCallback
-		);
-	}
-
-	if (!success)
-	{
-		if (err == ERROR_BROKEN_PIPE)
-			LOG("IPC client disconnecting normally");
-		else if (err != 0)
-			LOG("IPC write failed, error: %d, bytesWritten: %d", err, bytesWritten);
-		else if (bytesWritten != sizeof protocol::Response)
-			LOG("IPC short write: %d of %d bytes", bytesWritten, (int)sizeof protocol::Response);
-		else
-			LOG("IPC ReadFileEx failed, error: %d", GetLastError());
-
-		pipeInst->server->ClosePipeInstance(pipeInst);
-	}
+    stop_ = true;
+    WakeThread();
+    main_thread_.join();
 }

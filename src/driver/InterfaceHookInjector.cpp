@@ -1,292 +1,254 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-#include "Logging.h"
-#include "Hooking.h"
 #include "InterfaceHookInjector.h"
+
+#include <string.h>
+
+#include <atomic>
+#include <mutex>
+
+#include "Hooking.h"
+#include "Logging.h"
 #include "ServerTrackedDeviceProvider.h"
-#include "Main.h"
-
-#include <cstring>
-
-static Hook<void*(*)(void*, const char *, vr::EVRInitError *)>
-	GetGenericInterfaceHook("IVRDriverContext::GetGenericInterface");
-
-static Hook<void(*)(void*, uint32_t, const vr::DriverPose_t &, uint32_t)>
-	TrackedDevicePoseUpdatedHook005("IVRServerDriverHost005::TrackedDevicePoseUpdated");
-
-static Hook<void(*)(void*, uint32_t, const vr::DriverPose_t &, uint32_t)>
-	TrackedDevicePoseUpdatedHook006("IVRServerDriverHost006::TrackedDevicePoseUpdated");
-
-static Hook<bool(*)(void*, const char *, vr::ETrackedDeviceClass, vr::ITrackedDeviceServerDriver *)>
-	TrackedDeviceAddedHook005("IVRServerDriverHost005::TrackedDeviceAdded");
-
-static Hook<bool(*)(void*, const char *, vr::ETrackedDeviceClass, vr::ITrackedDeviceServerDriver *)>
-	TrackedDeviceAddedHook006("IVRServerDriverHost006::TrackedDeviceAdded");
-using GetComponentFunc = void *(*)(void*, const char *);
-
-static const int kMaxGetComponentHooks = 4;
-
-static Hook<GetComponentFunc> GetComponentHooks[kMaxGetComponentHooks] = {
-	Hook<GetComponentFunc>("ITrackedDeviceServerDriver::GetComponent[0]"),
-	Hook<GetComponentFunc>("ITrackedDeviceServerDriver::GetComponent[1]"),
-	Hook<GetComponentFunc>("ITrackedDeviceServerDriver::GetComponent[2]"),
-	Hook<GetComponentFunc>("ITrackedDeviceServerDriver::GetComponent[3]"),
-};
-
-static void *hookedGetComponentFuncs[kMaxGetComponentHooks] = {};
-static int hookedGetComponentCount = 0;
-
-
-struct SubmitLayerPerEye008_t;
-
-static Hook<void(*)(void*, const vr::IVRDriverDirectModeComponent::SubmitLayerPerEye_t*)>
-	SubmitLayerHook009("IVRDriverDirectModeComponent009::SubmitLayer");
-
-static Hook<void(*)(void*, const SubmitLayerPerEye008_t*)>
-	SubmitLayerHook008("IVRDriverDirectModeComponent008::SubmitLayer");
-
-static void DetourTrackedDevicePoseUpdated005(void* _this, uint32_t unWhichDevice, const vr::DriverPose_t &newPose, uint32_t unPoseStructSize)
-{
-	if (sizeof(vr::DriverPose_t) != unPoseStructSize)
-		return;
-	//TRACE("ServerTrackedDeviceProvider::DetourTrackedDevicePoseUpdated(%d)", unWhichDevice);
-	auto pose = newPose;
-	if (g_server.HandleDevicePoseUpdated(unWhichDevice, pose))
-	{
-		TrackedDevicePoseUpdatedHook005.originalFunc(_this, unWhichDevice, pose, unPoseStructSize);
-	}
-}
-
-static void DetourTrackedDevicePoseUpdated006(void* _this, uint32_t unWhichDevice, const vr::DriverPose_t &newPose, uint32_t unPoseStructSize)
-{
-	if (sizeof(vr::DriverPose_t) != unPoseStructSize)
-		return;
-	//TRACE("ServerTrackedDeviceProvider::DetourTrackedDevicePoseUpdated(%d)", unWhichDevice);
-	auto pose = newPose;
-	if (g_server.HandleDevicePoseUpdated(unWhichDevice, pose))
-	{
-		TrackedDevicePoseUpdatedHook006.originalFunc(_this, unWhichDevice, pose, unPoseStructSize);
-	}
-}
 
 // 009 appended flHmdPosePredictionTimeInSecondsFromNow to the per-eye layer, so 008's struct is
-// four bytes shorter once padding is accounted for. Reading perEye[1] with the wrong stride lands
+// four bytes shorter once padding is accounted for. Reading per_eye[1] with the wrong stride lands
 // past the real second eye, and handing the driver back an array it parses at the other stride
 // gives it garbage texture handles - which is a black screen, not a crash.
-struct SubmitLayerPerEye008_t
-{
-	vr::SharedTextureHandle_t hTexture, hDepthTexture;
-	vr::VRTextureBounds_t bounds;
-	vr::HmdMatrix44_t mProjection;
-	vr::HmdMatrix34_t mHmdPose;
+struct SubmitLayerPerEye008_t {
+    vr::SharedTextureHandle_t hTexture, hDepthTexture;
+    vr::VRTextureBounds_t bounds;
+    vr::HmdMatrix44_t mProjection;
+    vr::HmdMatrix34_t mHmdPose;
 };
 
-static_assert(sizeof(vr::IVRDriverDirectModeComponent::SubmitLayerPerEye_t) == sizeof(SubmitLayerPerEye008_t) + 8,
-	"009's per-eye layer should be exactly one padded float larger than 008's");
+using SubmitLayerPerEye009_t = vr::IVRDriverDirectModeComponent::SubmitLayerPerEye_t;
 
-static void DetourSubmitLayer009(void* _this, const vr::IVRDriverDirectModeComponent::SubmitLayerPerEye_t* perEye)
-{
-	static bool loggedFirstCall = false;
-	if (!loggedFirstCall)
-	{
-		loggedFirstCall = true;
-		LOG("IVRDriverDirectModeComponent_009::SubmitLayer reached");
-	}
+static_assert(sizeof(SubmitLayerPerEye009_t) == sizeof(SubmitLayerPerEye008_t) + 8, "009's per-eye layer should be exactly one padded float larger than 008's");
 
+using GetGenericInterfaceFunc = void* (*)(void*, const char*, vr::EVRInitError*);
+using TrackedDevicePoseUpdatedFunc = void (*)(void*, uint32_t, const vr::DriverPose_t&, uint32_t);
+using TrackedDeviceAddedFunc = bool (*)(void*, const char*, vr::ETrackedDeviceClass, vr::ITrackedDeviceServerDriver*);
+using GetComponentFunc = void* (*)(void*, const char*);
 
-	vr::IVRDriverDirectModeComponent::SubmitLayerPerEye_t layers[2] = { perEye[0], perEye[1] };
-	for (auto &eye : layers)
-	{
-		if (!g_server.TransformSubmitLayerPose(eye.mHmdPose, eye.mHmdPose))
-		{
-			SubmitLayerHook009.originalFunc(_this, perEye);
-			return;
-		}
-	}
-
-	SubmitLayerHook009.originalFunc(_this, layers);
-}
-
-static void DetourSubmitLayer008(void* _this, const SubmitLayerPerEye008_t* perEye)
-{
-	static bool loggedFirstCall = false;
-	if (!loggedFirstCall)
-	{
-		loggedFirstCall = true;
-		LOG("IVRDriverDirectModeComponent_008::SubmitLayer reached");
-	}
-
-
-	SubmitLayerPerEye008_t layers[2] = { perEye[0], perEye[1] };
-	for (auto &eye : layers)
-	{
-		if (!g_server.TransformSubmitLayerPose(eye.mHmdPose, eye.mHmdPose))
-		{
-			SubmitLayerHook008.originalFunc(_this, perEye);
-			return;
-		}
-	}
-
-	SubmitLayerHook008.originalFunc(_this, layers);
-}
+static constexpr int MaxGetComponentHooks = 4;
 
 // SubmitLayer sits at index 4 in 009. The 008 to 009 bump changed PostPresent, which is index 6 -
-// everything at or before SubmitLayer is unaffected - so the index should hold for both. That is
-// an inference, not something read out of a header, so the component's vtable gets dumped before
-// anything is patched: if this is wrong, the log says which slot it should have been.
-static const int kSubmitLayerSlot = 4;
+// everything at or before SubmitLayer is unaffected - so the index holds for both.
+static constexpr int SubmitLayerSlot = 4;
 
-static void *HandleGetComponent(Hook<GetComponentFunc> &hook, void* _this, const char *pchComponentNameAndVersion)
+static Hook<GetGenericInterfaceFunc> g_get_generic_interface_hook("IVRDriverContext::GetGenericInterface");
+
+static Hook<TrackedDevicePoseUpdatedFunc> g_tracked_device_pose_updated_hook_005("IVRServerDriverHost005::TrackedDevicePoseUpdated");
+static Hook<TrackedDevicePoseUpdatedFunc> g_tracked_device_pose_updated_hook_006("IVRServerDriverHost006::TrackedDevicePoseUpdated");
+
+static Hook<TrackedDeviceAddedFunc> g_tracked_device_added_hook_005("IVRServerDriverHost005::TrackedDeviceAdded");
+static Hook<TrackedDeviceAddedFunc> g_tracked_device_added_hook_006("IVRServerDriverHost006::TrackedDeviceAdded");
+
+static Hook<GetComponentFunc> g_get_component_hooks[MaxGetComponentHooks] = {
+    Hook<GetComponentFunc>("ITrackedDeviceServerDriver::GetComponent[0]"),
+    Hook<GetComponentFunc>("ITrackedDeviceServerDriver::GetComponent[1]"),
+    Hook<GetComponentFunc>("ITrackedDeviceServerDriver::GetComponent[2]"),
+    Hook<GetComponentFunc>("ITrackedDeviceServerDriver::GetComponent[3]"),
+};
+
+static Hook<void (*)(void*, const SubmitLayerPerEye008_t*)> g_submit_layer_hook_008("IVRDriverDirectModeComponent008::SubmitLayer");
+static Hook<void (*)(void*, const SubmitLayerPerEye009_t*)> g_submit_layer_hook_009("IVRDriverDirectModeComponent009::SubmitLayer");
+
+static std::mutex g_install_mutex;
+static std::atomic<ServerTrackedDeviceProvider*> g_provider = nullptr;
+static void* g_hooked_get_component_funcs[MaxGetComponentHooks] = {};
+static int g_hooked_get_component_count = 0;
+
+template <typename FuncType>
+static auto InstallHook(Hook<FuncType>& hook, void* object, int slot, FuncType detour) -> bool
 {
-	auto component = hook.originalFunc(_this, pchComponentNameAndVersion);
+    if (IHook::Exists(hook.Name()))
+        return true;
 
-	if (!pchComponentNameAndVersion)
-		return component;
+    bool created = hook.CreateHookInObjectVTable(object, slot, reinterpret_cast<void*>(detour));
 
-	bool is009 = !strcmp(pchComponentNameAndVersion, vr::IVRDriverDirectModeComponent_Version);
-	bool is008 = !strcmp(pchComponentNameAndVersion, "IVRDriverDirectModeComponent_008");
+    IHook::Register(&hook);
 
-	if (component || is008 || is009)
-		LOG("GetComponent(%s) on %p returned %p", pchComponentNameAndVersion, _this, component);
+    return created;
+}
 
-	if (is009 && component && !IHook::Exists(SubmitLayerHook009.name))
-	{
-		SubmitLayerHook009.CreateHookInObjectVTable(component, kSubmitLayerSlot, &DetourSubmitLayer009);
-		IHook::Register(&SubmitLayerHook009);
-	}
+static auto HandleTrackedDevicePoseUpdated(const Hook<TrackedDevicePoseUpdatedFunc>& hook, void* _this, uint32_t device_id, const vr::DriverPose_t& new_pose, uint32_t pose_struct_size) -> void
+{
+    if (sizeof(vr::DriverPose_t) != pose_struct_size)
+        return;
 
-	if (is008 && component && !IHook::Exists(SubmitLayerHook008.name))
-	{
-		SubmitLayerHook008.CreateHookInObjectVTable(component, kSubmitLayerSlot, &DetourSubmitLayer008);
-		IHook::Register(&SubmitLayerHook008);
-	}
+    auto pose = new_pose;
+    ServerTrackedDeviceProvider* provider = g_provider;
 
-	return component;
+    if (provider == nullptr || provider->HandleDevicePoseUpdated(device_id, pose))
+        hook.original_func(_this, device_id, pose, pose_struct_size);
+}
+
+static auto DetourTrackedDevicePoseUpdated005(void* _this, uint32_t device_id, const vr::DriverPose_t& new_pose, uint32_t pose_struct_size) -> void
+{
+    HandleTrackedDevicePoseUpdated(g_tracked_device_pose_updated_hook_005, _this, device_id, new_pose, pose_struct_size);
+}
+
+static auto DetourTrackedDevicePoseUpdated006(void* _this, uint32_t device_id, const vr::DriverPose_t& new_pose, uint32_t pose_struct_size) -> void
+{
+    HandleTrackedDevicePoseUpdated(g_tracked_device_pose_updated_hook_006, _this, device_id, new_pose, pose_struct_size);
+}
+
+template <typename LayerType>
+static auto HandleSubmitLayer(const Hook<void (*)(void*, const LayerType*)>& hook, void* _this, const LayerType* per_eye) -> void
+{
+    ServerTrackedDeviceProvider* provider = g_provider;
+
+    LayerType layers[2] = { per_eye[0], per_eye[1] };
+    for (auto& eye : layers) {
+        if (provider == nullptr || !provider->TransformSubmitLayerPose(eye.mHmdPose, eye.mHmdPose)) {
+            hook.original_func(_this, per_eye);
+            return;
+        }
+    }
+
+    hook.original_func(_this, layers);
+}
+
+static auto DetourSubmitLayer008(void* _this, const SubmitLayerPerEye008_t* per_eye) -> void
+{
+    static std::atomic<bool> logged_first_call = false;
+    if (!logged_first_call.exchange(true))
+        LOG("IVRDriverDirectModeComponent_008::SubmitLayer reached");
+
+    HandleSubmitLayer(g_submit_layer_hook_008, _this, per_eye);
+}
+
+static auto DetourSubmitLayer009(void* _this, const SubmitLayerPerEye009_t* per_eye) -> void
+{
+    static std::atomic<bool> logged_first_call = false;
+    if (!logged_first_call.exchange(true))
+        LOG("IVRDriverDirectModeComponent_009::SubmitLayer reached");
+
+    HandleSubmitLayer(g_submit_layer_hook_009, _this, per_eye);
 }
 
 template <int Slot>
-static void *DetourGetComponent(void* _this, const char *pchComponentNameAndVersion)
+static auto DetourGetComponent(void* _this, const char* component_name) -> void*
 {
-	return HandleGetComponent(GetComponentHooks[Slot], _this, pchComponentNameAndVersion);
+    void* component = g_get_component_hooks[Slot].original_func(_this, component_name);
+
+    if (component_name == nullptr)
+        return component;
+
+    bool is_008 = strcmp(component_name, "IVRDriverDirectModeComponent_008") == 0;
+    bool is_009 = strcmp(component_name, vr::IVRDriverDirectModeComponent_Version) == 0;
+
+    if (component != nullptr || is_008 || is_009)
+        LOG("GetComponent({}) on {} returned {}", component_name, _this, component);
+
+    if (component != nullptr && is_008) {
+        std::scoped_lock lock(g_install_mutex);
+        InstallHook(g_submit_layer_hook_008, component, SubmitLayerSlot, &DetourSubmitLayer008);
+    }
+
+    if (component != nullptr && is_009) {
+        std::scoped_lock lock(g_install_mutex);
+        InstallHook(g_submit_layer_hook_009, component, SubmitLayerSlot, &DetourSubmitLayer009);
+    }
+
+    return component;
 }
 
-static void *const GetComponentDetours[kMaxGetComponentHooks] = {
-	&DetourGetComponent<0>,
-	&DetourGetComponent<1>,
-	&DetourGetComponent<2>,
-	&DetourGetComponent<3>,
+static constexpr GetComponentFunc GetComponentDetours[MaxGetComponentHooks] = {
+    &DetourGetComponent<0>,
+    &DetourGetComponent<1>,
+    &DetourGetComponent<2>,
+    &DetourGetComponent<3>,
 };
 
-static void HookTrackedDevice(const char *pchDeviceSerialNumber, vr::ETrackedDeviceClass eDeviceClass, vr::ITrackedDeviceServerDriver *pDriver)
+static auto HookTrackedDevice(const char* serial_number, vr::ETrackedDeviceClass device_class, vr::ITrackedDeviceServerDriver* driver) -> void
 {
-	// Every class, not just HMD - we need to know whether this fires at all on streamers where no
-	// headset ever reaches us. Classes: 1 HMD, 2 Controller, 3 GenericTracker, 4 TrackingReference.
-	LOG("TrackedDeviceAdded: %s (class %d, driver %p)",
-		pchDeviceSerialNumber ? pchDeviceSerialNumber : "(unnamed)", (int)eDeviceClass, pDriver);
+    if (serial_number == nullptr)
+        serial_number = "(unnamed)";
 
-	if (eDeviceClass != vr::TrackedDeviceClass_HMD || !pDriver)
-		return;
+    // Every class, not just HMD - we need to know whether this fires at all on streamers where no
+    // headset ever reaches us. Classes: 1 HMD, 2 Controller, 3 GenericTracker, 4 TrackingReference.
+    LOG("TrackedDeviceAdded: {} (class {}, driver {})", serial_number, static_cast<int>(device_class), static_cast<const void*>(driver));
 
-	void *getComponent = (*(void ***)pDriver)[3];
+    if (device_class != vr::TrackedDeviceClass_HMD || driver == nullptr)
+        return;
 
-	LOG("HMD added: %s (driver %p, GetComponent %p)",
-		pchDeviceSerialNumber ? pchDeviceSerialNumber : "(unnamed)", pDriver, getComponent);
+    std::scoped_lock lock(g_install_mutex);
 
-	for (int i = 0; i < hookedGetComponentCount; i++)
-	{
-		if (hookedGetComponentFuncs[i] == getComponent)
-			return;
-	}
+    void* get_component = (*reinterpret_cast<void***>(driver))[3];
 
-	if (hookedGetComponentCount >= kMaxGetComponentHooks)
-	{
-		LOG("No GetComponent hook slots left, skipping %s", pchDeviceSerialNumber ? pchDeviceSerialNumber : "(unnamed)");
-		return;
-	}
+    LOG("HMD added: {} (driver {}, GetComponent {})", serial_number, static_cast<const void*>(driver), get_component);
 
-	int slot = hookedGetComponentCount;
-	if (!GetComponentHooks[slot].CreateHookInObjectVTable(pDriver, 3, GetComponentDetours[slot]))
-		return;
+    for (int i = 0; i < g_hooked_get_component_count; i++) {
+        if (g_hooked_get_component_funcs[i] == get_component || reinterpret_cast<void*>(GetComponentDetours[i]) == get_component)
+            return;
+    }
 
-	IHook::Register(&GetComponentHooks[slot]);
-	hookedGetComponentFuncs[slot] = getComponent;
-	hookedGetComponentCount++;
+    if (g_hooked_get_component_count >= MaxGetComponentHooks) {
+        LOG("No GetComponent hook slots left, skipping {}", serial_number);
+        return;
+    }
+
+    int slot = g_hooked_get_component_count;
+    if (!InstallHook(g_get_component_hooks[slot], driver, 3, GetComponentDetours[slot]))
+        return;
+
+    g_hooked_get_component_funcs[slot] = get_component;
+    g_hooked_get_component_count++;
 }
 
-static bool DetourTrackedDeviceAdded005(void* _this, const char *pchDeviceSerialNumber, vr::ETrackedDeviceClass eDeviceClass, vr::ITrackedDeviceServerDriver *pDriver)
+static auto DetourTrackedDeviceAdded005(void* _this, const char* serial_number, vr::ETrackedDeviceClass device_class, vr::ITrackedDeviceServerDriver* driver) -> bool
 {
-	HookTrackedDevice(pchDeviceSerialNumber, eDeviceClass, pDriver);
-	return TrackedDeviceAddedHook005.originalFunc(_this, pchDeviceSerialNumber, eDeviceClass, pDriver);
+    HookTrackedDevice(serial_number, device_class, driver);
+    return g_tracked_device_added_hook_005.original_func(_this, serial_number, device_class, driver);
 }
 
-static bool DetourTrackedDeviceAdded006(void* _this, const char *pchDeviceSerialNumber, vr::ETrackedDeviceClass eDeviceClass, vr::ITrackedDeviceServerDriver *pDriver)
+static auto DetourTrackedDeviceAdded006(void* _this, const char* serial_number, vr::ETrackedDeviceClass device_class, vr::ITrackedDeviceServerDriver* driver) -> bool
 {
-	HookTrackedDevice(pchDeviceSerialNumber, eDeviceClass, pDriver);
-	return TrackedDeviceAddedHook006.originalFunc(_this, pchDeviceSerialNumber, eDeviceClass, pDriver);
+    HookTrackedDevice(serial_number, device_class, driver);
+    return g_tracked_device_added_hook_006.original_func(_this, serial_number, device_class, driver);
 }
 
-static void *DetourGetGenericInterface(void* _this, const char *pchInterfaceVersion, vr::EVRInitError *peError)
+static auto DetourGetGenericInterface(void* _this, const char* interface_version, vr::EVRInitError* error) -> void*
 {
-	auto originalInterface = GetGenericInterfaceHook.originalFunc(_this, pchInterfaceVersion, peError);
+    void* original_interface = g_get_generic_interface_hook.original_func(_this, interface_version, error);
 
-	// Shows which interfaces get asked for and in what order, so we can tell whether a streamer
-	// resolves the driver host before we are loaded. Null-guarded: constructing the string below
-	// from a null pointer would take vrserver down with us.
-	//LOG("GetGenericInterface(%s) returned %p",
-	//	pchInterfaceVersion ? pchInterfaceVersion : "(null)", originalInterface);
+    if (interface_version == nullptr || original_interface == nullptr)
+        return original_interface;
 
-	if (!pchInterfaceVersion)
-		return originalInterface;
+    if (strcmp(interface_version, "IVRServerDriverHost_005") == 0) {
+        std::scoped_lock lock(g_install_mutex);
+        InstallHook(g_tracked_device_pose_updated_hook_005, original_interface, 1, &DetourTrackedDevicePoseUpdated005);
+        InstallHook(g_tracked_device_added_hook_005, original_interface, 0, &DetourTrackedDeviceAdded005);
+    }
+    else if (strcmp(interface_version, "IVRServerDriverHost_006") == 0) {
+        std::scoped_lock lock(g_install_mutex);
+        InstallHook(g_tracked_device_pose_updated_hook_006, original_interface, 1, &DetourTrackedDevicePoseUpdated006);
+        InstallHook(g_tracked_device_added_hook_006, original_interface, 0, &DetourTrackedDeviceAdded006);
+    }
 
-	std::string iface(pchInterfaceVersion);
-	if (iface == "IVRServerDriverHost_005")
-	{
-		if (!IHook::Exists(TrackedDevicePoseUpdatedHook005.name))
-		{
-			TrackedDevicePoseUpdatedHook005.CreateHookInObjectVTable(originalInterface, 1, &DetourTrackedDevicePoseUpdated005);
-			IHook::Register(&TrackedDevicePoseUpdatedHook005);
-		}
-
-		if (!IHook::Exists(TrackedDeviceAddedHook005.name))
-		{
-			TrackedDeviceAddedHook005.CreateHookInObjectVTable(originalInterface, 0, &DetourTrackedDeviceAdded005);
-			IHook::Register(&TrackedDeviceAddedHook005);
-		}
-	}
-	else if (iface == "IVRServerDriverHost_006")
-	{
-		if (!IHook::Exists(TrackedDevicePoseUpdatedHook006.name))
-		{
-			TrackedDevicePoseUpdatedHook006.CreateHookInObjectVTable(originalInterface, 1, &DetourTrackedDevicePoseUpdated006);
-			IHook::Register(&TrackedDevicePoseUpdatedHook006);
-		}
-
-		if (!IHook::Exists(TrackedDeviceAddedHook006.name))
-		{
-			TrackedDeviceAddedHook006.CreateHookInObjectVTable(originalInterface, 0, &DetourTrackedDeviceAdded006);
-			IHook::Register(&TrackedDeviceAddedHook006);
-		}
-	}
-
-	return originalInterface;
+    return original_interface;
 }
 
-void InjectHooks(vr::IVRDriverContext *pDriverContext)
+auto InjectHooks(vr::IVRDriverContext* driver_context, ServerTrackedDeviceProvider* provider) -> bool
 {
-	auto err = MH_Initialize();
-	if (err == MH_OK)
-	{
-		GetGenericInterfaceHook.CreateHookInObjectVTable(pDriverContext, 0, &DetourGetGenericInterface);
-		IHook::Register(&GetGenericInterfaceHook);
-	}
-	else
-	{
-		LOG("MH_Initialize error: %s", MH_StatusToString(err));
-	}
+    if (!Hooking::Initialize())
+        return false;
+
+    g_provider = provider;
+
+    std::scoped_lock lock(g_install_mutex);
+    return InstallHook(g_get_generic_interface_hook, driver_context, 0, &DetourGetGenericInterface);
 }
 
-void DisableHooks()
+auto DisableHooks() -> void
 {
-	IHook::DestroyAll();
-	MH_Uninitialize();
+    IHook::DestroyAll();
+    Hooking::Destroy();
+
+    std::scoped_lock lock(g_install_mutex);
+    g_provider = nullptr;
+    g_hooked_get_component_count = 0;
 }

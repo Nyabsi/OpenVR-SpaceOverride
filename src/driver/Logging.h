@@ -2,27 +2,12 @@
 
 #pragma once
 
-#include <cstdio>
-#include <ctime>
+#include <format>
 
-extern FILE *LogFile;
+#include <openvr_driver.h>
 
-void OpenLogFile();
-void CloseLogFile();
-
-tm TimeForLog();
-void LogFlush();
-
-#ifndef LOG
-#define LOG(fmt, ...) do { \
-	tm logNow = TimeForLog(); \
-	fprintf(LogFile, "[%02d:%02d:%02d] " fmt "\n", logNow.tm_hour, logNow.tm_min, logNow.tm_sec, __VA_ARGS__); \
-	LogFlush(); \
-} while (0)
-#endif
-
-#define TRACE(...) {}
-
-#ifndef TRACE
-#define TRACE LOG
-#endif
+#define LOG(...)                                                        \
+    do {                                                                \
+        if (vr::VRDriverContext() != nullptr && vr::VRDriverLog())      \
+            vr::VRDriverLog()->Log(std::format(__VA_ARGS__).c_str());   \
+    } while (0)

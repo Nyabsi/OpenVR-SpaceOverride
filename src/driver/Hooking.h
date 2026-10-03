@@ -2,76 +2,58 @@
 
 #pragma once
 
-#include "Logging.h"
-#include <MinHook.h>
 #include <map>
+#include <mutex>
 #include <string>
 
-class IHook
-{
+namespace Hooking {
+    auto Initialize() -> bool;
+    auto Destroy() -> void;
+
+    auto HookVTable(const std::string& name, void* object, int slot, void* detour, void** original) -> void*;
+    auto Remove(void* target, void* original) -> void;
+}
+
+class IHook {
 public:
-	const std::string name;
+    explicit IHook(const std::string& name) : name_(name) {}
+    virtual ~IHook() = default;
 
-	IHook(const std::string &name) : name(name) { }
-	virtual ~IHook() { }
+    IHook(const IHook&) = delete;
+    IHook& operator=(const IHook&) = delete;
 
-	virtual void Destroy() = 0;
+    [[nodiscard]] auto Name() const -> const std::string& { return name_; }
 
-	static bool Exists(const std::string &name);
-	static void Register(IHook *hook);
-	static void Unregister(IHook *hook);
-	static void DestroyAll();
+    virtual auto Destroy() -> void = 0;
 
+    static auto Exists(const std::string& name) -> bool;
+    static auto Register(IHook* hook) -> void;
+    static auto DestroyAll() -> void;
 private:
-	static std::map<std::string, IHook *> hooks;
+    std::string name_;
+
+    static std::mutex hooks_mutex_;
+    static std::map<std::string, IHook*> hooks_;
 };
 
-template<class FuncType> class Hook : public IHook
-{
+template <typename FuncType>
+class Hook : public IHook {
 public:
-	FuncType originalFunc = nullptr;
-	Hook(const std::string &name) : IHook(name) { }
+    FuncType original_func = nullptr;
 
-	bool CreateHookInObjectVTable(void *object, int vtableOffset, void *detourFunction)
-	{
-		// For virtual objects, VC++ adds a pointer to the vtable as the first member.
-		// To access the vtable, we simply dereference the object.
-		void **vtable = *((void ***)object);
+    explicit Hook(const std::string& name) : IHook(name) {}
 
-		// The vtable itself is an array of pointers to member functions,
-		// in the order they were declared in.
-		targetFunc = vtable[vtableOffset];
+    auto CreateHookInObjectVTable(void* object, int slot, void* detour) -> bool {
+        target_ = Hooking::HookVTable(Name(), object, slot, detour, reinterpret_cast<void**>(&original_func));
+        return target_ != nullptr;
+    }
 
-		auto err = MH_CreateHook(targetFunc, detourFunction, (LPVOID *)&originalFunc);
-		if (err != MH_OK)
-		{
-			LOG("Failed to create hook for %s, error: %s", name.c_str(), MH_StatusToString(err));
-			return false;
-		}
-
-		err = MH_EnableHook(targetFunc);
-		if (err != MH_OK)
-		{
-			LOG("Failed to enable hook for %s, error: %s", name.c_str(), MH_StatusToString(err));
-			MH_RemoveHook(targetFunc);
-			return false;
-		}
-
-		LOG("Enabled hook for %s", name.c_str());
-		enabled = true;
-		return true;
-	}
-
-	void Destroy()
-	{
-		if (enabled)
-		{
-			MH_RemoveHook(targetFunc);
-			enabled = false;
-		}
-	}
-
+    auto Destroy() -> void override {
+        if (target_ != nullptr) {
+            Hooking::Remove(target_, reinterpret_cast<void*>(original_func));
+            target_ = nullptr;
+        }
+    }
 private:
-	bool enabled = false;
-	void* targetFunc = nullptr;
+    void* target_ = nullptr;
 };

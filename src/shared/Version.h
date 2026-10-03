@@ -2,4 +2,4 @@
 
 #pragma once
 
-#define SPACECAL_VERSION_STRING "10"
+#define SPACEOVERRIDE_VERSION_STRING "10"

@@ -427,10 +427,10 @@ void ApplyOffsetEditing(CalibrationContext &ctx)
 
 void SendOneEuroParams()
 {
-	protocol::Request req(protocol::RequestSetOneEuro);
-	req.setOneEuro.headEnabled = CalCtx.headFilterEnabled;
-	req.setOneEuro.head = CalCtx.headFilterParams;
-	req.setOneEuro.drift = CalCtx.driftFilterParams;
+	protocol::Request req(protocol::RequestType_SetOneEuro);
+	req.set_one_euro.head_enabled = CalCtx.headFilterEnabled;
+	req.set_one_euro.head = CalCtx.headFilterParams;
+	req.set_one_euro.drift = CalCtx.driftFilterParams;
 
 	try
 	{
@@ -444,15 +444,15 @@ void SendOneEuroParams()
 
 void SendHmdTrackerCommand(uint32_t hmdID, uint32_t trackerID, bool enabled)
 {
-	protocol::Request req(protocol::RequestSetHmdTracker);
-	req.setHmdTracker.hmdID = hmdID;
-	req.setHmdTracker.trackerID = trackerID;
-	req.setHmdTracker.enabled = enabled;
-	req.setHmdTracker.slamFallback = CalCtx.fallbackToSlam;
-	req.setHmdTracker.predictionTime = CalCtx.predictionTime;
-	req.setHmdTracker.hideTracker = CalCtx.hideHmdTracker;
-	req.setHmdTracker.offsetRotation = CalCtx.relativeRotation;
-	req.setHmdTracker.offsetTranslation = CalCtx.relativeTranslation;
+	protocol::Request req(protocol::RequestType_SetHmdTracker);
+	req.set_hmd_tracker.hmd_id = hmdID;
+	req.set_hmd_tracker.tracker_id = trackerID;
+	req.set_hmd_tracker.enabled = enabled;
+	req.set_hmd_tracker.slam_fallback = CalCtx.fallbackToSlam;
+	req.set_hmd_tracker.prediction_time = CalCtx.predictionTime;
+	req.set_hmd_tracker.hide_tracker = CalCtx.hideHmdTracker;
+	req.set_hmd_tracker.offset_rotation = CalCtx.relativeRotation;
+	req.set_hmd_tracker.offset_translation = CalCtx.relativeTranslation;
 	Driver.SendBlocking(req);
 }
 
@@ -558,8 +558,8 @@ void ScanAndApplyProfile(CalibrationContext &ctx)
 				&& ctx.IsSystemSynced(system);
 		}
 
-		protocol::Request req(protocol::RequestSetSlamSync);
-		req.setSlamSync = { id, sync };
+		protocol::Request req(protocol::RequestType_SetSlamSync);
+		req.set_slam_sync = { id, sync };
 		Driver.SendBlocking(req);
 	}
 

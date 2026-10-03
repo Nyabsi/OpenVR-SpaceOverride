@@ -45,13 +45,14 @@ add_library(PicoJSON INTERFACE)
 
 target_include_directories(PicoJSON INTERFACE ${PicoJson_ROOT})
 
-# TODO replace MinHook with rtmp or other library when targeting Linux :p
-add_library(MinHook STATIC
-    ${MinHook_ROOT}/src/hde/hde32.c
-	${MinHook_ROOT}/src/hde/hde64.c
-	${MinHook_ROOT}/src/buffer.c
-	${MinHook_ROOT}/src/hook.c
-	${MinHook_ROOT}/src/trampoline.c
-)
+if (WIN32)
+    add_library(MinHook STATIC
+        ${MinHook_ROOT}/src/hde/hde32.c
+        ${MinHook_ROOT}/src/hde/hde64.c
+        ${MinHook_ROOT}/src/buffer.c
+        ${MinHook_ROOT}/src/hook.c
+        ${MinHook_ROOT}/src/trampoline.c
+    )
 
-target_include_directories(MinHook PUBLIC ${MinHook_ROOT}/include)
+    target_include_directories(MinHook PUBLIC ${MinHook_ROOT}/include)
+endif()

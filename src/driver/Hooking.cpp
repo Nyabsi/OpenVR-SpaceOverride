@@ -2,28 +2,27 @@
 
 #include "Hooking.h"
 
-std::map<std::string, IHook *> IHook::hooks;
+std::mutex IHook::hooks_mutex_;
+std::map<std::string, IHook*> IHook::hooks_;
 
-bool IHook::Exists(const std::string &name)
+auto IHook::Exists(const std::string& name) -> bool
 {
-	return hooks.find(name) != hooks.end();
+    std::scoped_lock lock(hooks_mutex_);
+    return hooks_.contains(name);
 }
 
-void IHook::Register(IHook *hook)
+auto IHook::Register(IHook* hook) -> void
 {
-	hooks[hook->name] = hook;
+    std::scoped_lock lock(hooks_mutex_);
+    hooks_[hook->Name()] = hook;
 }
 
-void IHook::Unregister(IHook *hook)
+auto IHook::DestroyAll() -> void
 {
-	hooks.erase(hook->name);
-}
+    std::scoped_lock lock(hooks_mutex_);
 
-void IHook::DestroyAll()
-{
-	for (auto &hook : hooks)
-	{
-		hook.second->Destroy();
-	}
-	hooks.clear();
+    for (auto& [name, hook] : hooks_)
+        hook->Destroy();
+
+    hooks_.clear();
 }

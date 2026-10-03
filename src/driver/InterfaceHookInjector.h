@@ -4,7 +4,7 @@
 
 #include <openvr_driver.h>
 
-static void DetourTrackedDevicePoseUpdated(void* _this, uint32_t unWhichDevice, const vr::DriverPose_t & newPose, uint32_t unPoseStructSize);
+class ServerTrackedDeviceProvider;
 
-void InjectHooks(vr::IVRDriverContext *pDriverContext);
-void DisableHooks();
+auto InjectHooks(vr::IVRDriverContext* driver_context, ServerTrackedDeviceProvider* provider) -> bool;
+auto DisableHooks() -> void;

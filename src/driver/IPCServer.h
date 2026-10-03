@@ -2,54 +2,57 @@
 
 #pragma once
 
-#include "Protocol.h"
-
-#include <thread>
-#include <set>
-#include <mutex>
-
-#define WIN32_LEAN_AND_MEAN
+#ifndef __linux
 #include <windows.h>
+
+#include <set>
+#endif
+
+#include <atomic>
+#include <thread>
+
+#include <shared/Protocol.h>
 
 class ServerTrackedDeviceProvider;
 
-class IPCServer
-{
+class IPCServer {
 public:
-	IPCServer(ServerTrackedDeviceProvider *driver) : driver(driver) { }
-	~IPCServer();
+    explicit IPCServer(ServerTrackedDeviceProvider* driver);
+    ~IPCServer();
 
-	void Run();
-	void Stop();
-
+    auto Run() -> void;
+    auto Stop() -> void;
 private:
-	void HandleRequest(const protocol::Request &request, protocol::Response &response);
+    auto HandleRequest(const protocol::Request& request, protocol::Response& response) -> void;
+    auto RunThread() -> void;
+    auto WakeThread() -> void;
 
-	struct PipeInstance
-	{
-		OVERLAPPED overlap; // Used by the API
-		HANDLE pipe;
-		IPCServer *server;
+    ServerTrackedDeviceProvider* driver_;
+    std::thread main_thread_;
+    std::atomic<bool> stop_;
 
-		protocol::Request request;
-		protocol::Response response;
-	};
+#ifndef __linux
+    struct PipeInstance {
+        OVERLAPPED overlap; // Used by the API
+        HANDLE pipe;
+        IPCServer* server;
 
-	PipeInstance *CreatePipeInstance(HANDLE pipe);
-	void ClosePipeInstance(PipeInstance *pipeInst);
+        protocol::Request request;
+        protocol::Response response;
+    };
 
-	static void RunThread(IPCServer *_this);
-	static BOOL CreateAndConnectInstance(LPOVERLAPPED overlap, HANDLE &pipe);
-	static void WINAPI CompletedReadCallback(DWORD err, DWORD bytesRead, LPOVERLAPPED overlap);
-	static void WINAPI CompletedWriteCallback(DWORD err, DWORD bytesWritten, LPOVERLAPPED overlap);
+    auto CreatePipeInstance(HANDLE pipe) -> PipeInstance*;
+    auto ClosePipeInstance(PipeInstance* pipe_inst) -> void;
 
-	std::thread mainThread;
+    static auto CreateAndConnectInstance(LPOVERLAPPED overlap, HANDLE& pipe) -> bool;
+    static auto WINAPI CompletedReadCallback(DWORD err, DWORD bytes_read, LPOVERLAPPED overlap) -> void;
+    static auto WINAPI CompletedWriteCallback(DWORD err, DWORD bytes_written, LPOVERLAPPED overlap) -> void;
 
-	bool running = false;
-	bool stop = false;
+    std::set<PipeInstance*> pipes_;
+    HANDLE connect_event_;
+#else
+    auto HandleClient(int client) -> bool;
 
-	std::set<PipeInstance *> pipes;
-	HANDLE connectEvent;
-
-	ServerTrackedDeviceProvider *driver;
+    int wake_event_;
+#endif
 };
