@@ -544,7 +544,7 @@ auto VulkanRenderer::SetupSwapchain(Vulkan_Window* window, uint32_t width, uint3
     if (window->present_mode != VK_PRESENT_MODE_SHARED_DEMAND_REFRESH_KHR && window->present_mode != VK_PRESENT_MODE_SHARED_CONTINUOUS_REFRESH_KHR && surface_capabilities.minImageCount > min_image_count)
         min_image_count = surface_capabilities.minImageCount;
 
-    if (min_image_count > surface_capabilities.maxImageCount)
+    if (surface_capabilities.maxImageCount > 0 && min_image_count > surface_capabilities.maxImageCount)
         min_image_count = surface_capabilities.maxImageCount;
 
     window->width = width;
