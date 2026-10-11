@@ -2,8 +2,7 @@
 
 #pragma once
 
-#define GLM_ENABLE_EXPERIMENTAL
-
+#include <string>
 #include <stdexcept>
 #include <format>
 
@@ -118,36 +117,6 @@ public:
         if (result > vr::VROverlayError_None)
             throw std::runtime_error(std::format("Failed to show keyboard {}", static_cast<int>(result)));
     }
-
-    /*
-    [[maybe_unused]] auto SetTransformWorldRelative(vr::ETrackingUniverseOrigin origin, const glm::vec3& position, const glm::quat& rotation) const -> void {
-        glm::mat4 transform = glm::translate(glm::mat4(1.0f), position) * glm::toMat4(rotation);
-        
-        vr::HmdMatrix34_t m = {};
-        for (int row = 0; row < 3; ++row) {
-            for (int col = 0; col < 3; ++col) {
-                m.m[row][col] = transform[col][row];
-            }
-            m.m[row][3] = transform[3][row];
-        }
-
-        vr::VROverlay()->SetOverlayTransformAbsolute(handle, origin, &m);
-    }
-
-    [[maybe_unused]] auto SetTransformDeviceRelative(vr::ETrackedControllerRole role, const glm::vec3& position, const glm::quat& rotation) const -> void {
-        glm::mat4 transform = glm::translate(glm::mat4(1.0f), position) * glm::toMat4(rotation);
-
-        vr::HmdMatrix34_t m = {};
-        for (int row = 0; row < 3; ++row) {
-            for (int col = 0; col < 3; ++col) {
-                m.m[row][col] = transform[col][row];
-            }
-            m.m[row][3] = transform[3][row];
-        }
-
-        vr::VROverlay()->SetOverlayTransformTrackedDeviceRelative(handle, vr::VRSystem()->GetTrackedDeviceIndexForControllerRole(role), &m);
-    }
-    */
 
     // TODO: SetOverlayTransformTrackedDeviceComponent if needed
 

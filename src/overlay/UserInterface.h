@@ -7,24 +7,21 @@
 
 #include <openvr.h>
 
-struct VRDevice
-{
-	int id = -1;
-	vr::TrackedDeviceClass deviceClass;
-	std::string model = "";
-	std::string serial = "";
-	std::string trackingSystem = "";
-	vr::ETrackedControllerRole controllerRole = vr::TrackedControllerRole_Invalid;
+struct VRDevice {
+    int id = -1;
+    vr::TrackedDeviceClass device_class;
+    std::string model = "";
+    std::string serial = "";
+    std::string tracking_system = "";
+    vr::ETrackedControllerRole controller_role = vr::TrackedControllerRole_Invalid;
 };
 
-struct VRState
-{
-	std::vector<std::string> trackingSystems;
-	std::vector<VRDevice> devices;
+struct VRState {
+    std::vector<std::string> tracking_systems;
+    std::vector<VRDevice> devices;
 };
 
-class UserInterface
-{
+class UserInterface {
 public:
-	void Render(bool runningInOverlay);
+    auto Render() -> void;
 };

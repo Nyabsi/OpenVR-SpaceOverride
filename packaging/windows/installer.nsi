@@ -10,10 +10,13 @@
 !define APP_VERSION_META "10.0.0.0"
 !define APP_NAME "OpenVR-SpaceOverride"
 
+!ifndef FILES_DIR
+    !define FILES_DIR "..\..\bin"
+!endif
+
 !define INSTALL_DIR "$PROGRAMFILES64\${APP_NAME}"
-!define LICENSE_FILE "../../bin/LICENSE.txt"
-!define FILES_DIR "../../bin/"
-!define DRIVER_DIR "../../spaceoverride"
+!define LICENSE_FILE "${FILES_DIR}\LICENSE.txt"
+!define DRIVER_DIR "${FILES_DIR}\driver"
 
 Name "${APP_NAME}"
 OutFile "${APP_NAME}_Installer.exe"
@@ -88,7 +91,6 @@ Function .onInit
 
     done:
 FunctionEnd
-
 
 ;--------------------------------
 ; Installer Section

@@ -2,23 +2,27 @@
 
 #pragma once
 
-#include <Windows.h>
+#include <stdint.h>
 
-#include "Protocol.h"
+#include <shared/Protocol.h>
 
-class IPCClient
-{
+class IPCClient {
 public:
-	~IPCClient();
+    explicit IPCClient();
+    ~IPCClient();
 
-	void Connect();
-	protocol::Response SendBlocking(const protocol::Request &request);
+    auto Connect() -> void;
 
-	void Send(const protocol::Request &request);
-	protocol::Response Receive();
-
+    auto SendBlocking(const protocol::Request& request) -> protocol::Response;
+    auto Send(const protocol::Request& request) -> void;
+    auto Receive() -> protocol::Response;
 private:
-	void ConnectInternal();
+    auto ConnectInternal() -> void;
+    auto Disconnect() -> void;
 
-	HANDLE pipe = INVALID_HANDLE_VALUE;
+#ifndef __linux
+    void* pipe_;
+#else
+    int socket_;
+#endif
 };

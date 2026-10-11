@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "Calibration.h"
+#include <core/Calibration.h>
 
-void LoadProfile(CalibrationContext &ctx);
-void SaveProfile(CalibrationContext &ctx);
+auto LoadProfile(CalibrationContext& ctx) -> void;
+auto SaveProfile(const CalibrationContext& ctx) -> void;

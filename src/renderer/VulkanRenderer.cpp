@@ -2,13 +2,16 @@
 
 #include "VulkanRenderer.h"
 
-#ifdef _WIN32
-#include <Windows.h>
-#endif
+#include <assert.h>
 
-#include "VulkanHelper.h"
+#include <algorithm>
+#include <iterator>
 
-#include <ranges>
+#include <helper/VulkanHelper.h>
+#include <helper/ErrorHelper.h>
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
 
 #include <imgui.h>
 #include <backends/imgui_impl_vulkan.h>
@@ -36,7 +39,7 @@ VulkanRenderer::VulkanRenderer()
     should_enable_dynamic_rendering_ = false;
     f_vkCmdBeginRenderingKHR = nullptr;
     f_vkCmdEndRenderingKHR = nullptr;
-    render_target_ = std::make_unique<Vulkan_RenderTarget>();
+    render_target_ = std::make_unique<Vulkan_RenderTarget>(Vulkan_RenderTarget{});
 }
 
 auto VulkanRenderer::Initialize()  -> void
@@ -51,6 +54,20 @@ auto VulkanRenderer::Initialize()  -> void
     };
 
     vulkan_instance_extensions_ = GetVulkanInstanceExtensionsRequiredByOpenVR();
+
+    if (!SDL_Vulkan_LoadLibrary(nullptr))
+        throw std::runtime_error(std::format("Failed to load Vulkan, make sure your graphics drivers are installed and up to date. ({})", SDL_GetError()));
+
+    uint32_t sdl_extension_count = {};
+    const char* const* sdl_extensions = SDL_Vulkan_GetInstanceExtensions(&sdl_extension_count);
+    if (sdl_extensions == nullptr)
+        throw std::runtime_error(std::format("Failed to get the Vulkan extensions required by the window ({})", SDL_GetError()));
+
+    for (uint32_t idx = 0; idx < sdl_extension_count; ++idx) {
+        if (std::ranges::find(vulkan_instance_extensions_, sdl_extensions[idx]) == vulkan_instance_extensions_.end())
+            vulkan_instance_extensions_.push_back(sdl_extensions[idx]);
+    }
+
     auto instance_extensions = get_instance_extensions(vulkan_instance_extensions_);
 
 #ifdef ENABLE_VULKAN_VALIDATION
@@ -108,7 +125,7 @@ auto VulkanRenderer::Initialize()  -> void
     VK_VALIDATE_RESULT(vk_result);
 
     if (device_count == 0)
-        throw std::runtime_error("You need an GPU to run this program, make sure your drivers are up to date!");
+        throw std::runtime_error("No Vulkan capable graphics card was found, make sure your graphics drivers are installed and up to date.");
 
     device_list_.resize(device_count);
     vk_result = vkEnumeratePhysicalDevices(vulkan_instance_, &device_count, device_list_.data());
@@ -130,21 +147,13 @@ auto VulkanRenderer::Initialize()  -> void
         }
     }
 
-    VkPhysicalDeviceProperties vulkan_physical_device_properties = {};
-    vkGetPhysicalDeviceProperties(vulkan_physical_device_, &vulkan_physical_device_properties);
-
-    if (
-        vulkan_physical_device_properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU &&
-        vulkan_physical_device_properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
-    {
+    if (vulkan_physical_device_ == VK_NULL_HANDLE)
         throw std::runtime_error("You need an GPU to run this program, make sure your drivers are up to date!");
-    }
 
     VkPhysicalDeviceProperties properties = {};
     vkGetPhysicalDeviceProperties(vulkan_physical_device_, &properties);
 
     printf("Using device %s, Discrete: %s\n", properties.deviceName, properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? "Yes" : "No");
-    assert(vulkan_physical_device_ != VK_NULL_HANDLE);
 
     uint32_t family_prop_count = {};
     vkGetPhysicalDeviceQueueFamilyProperties(vulkan_physical_device_, &family_prop_count, nullptr);
@@ -165,9 +174,9 @@ auto VulkanRenderer::Initialize()  -> void
     queues_properties.clear();
     assert(vulkan_queue_family_ != (uint32_t)-1);
 
-    auto get_device_extensions = [&](const std::vector<std::string>& extensions) -> std::vector<const char*> {
+    auto get_device_extensions = [](const std::vector<std::string>& extensions) -> std::vector<const char*> {
         std::vector<const char*> result = {};
-        for (auto& extension : vulkan_device_extensions_)
+        for (auto& extension : extensions)
             result.push_back(extension.c_str());
         return result;
     };
@@ -175,7 +184,7 @@ auto VulkanRenderer::Initialize()  -> void
     vulkan_device_extensions_ = GetVulkanDeviceExtensionsRequiredByOpenVR(vulkan_physical_device_);
 
     if (!IsVulkanDeviceExtensionAvailable(vulkan_physical_device_, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
-        std::exit(EXIT_FAILURE);
+        throw std::runtime_error("Your graphics card drivers do not support presenting to a window, upgrade your drivers.");
 
     vulkan_device_extensions_.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
 
@@ -275,18 +284,32 @@ auto VulkanRenderer::SetupWindow(Vulkan_Window* window, VkSurfaceKHR surface, ui
     VK_VALIDATE_RESULT(vk_result);
 
     if (result != VK_TRUE) {
-        throw std::runtime_error("Error no WSI support on physical device 0!");
+        throw std::runtime_error("Your graphics card can not present to the window.");
     }
 
-    // request R8G8B8A8 (RGBA, instead of ARGB) format for OpenVR
-    // All compatible formats can be found at https://github.com/ValveSoftware/openvr/wiki/Vulkan#image-formats
-    VkSurfaceFormatKHR surface_format =
-    {
-        .format = VK_FORMAT_R8G8B8A8_SRGB,
-        .colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR // make sure colour space is non linear otherwise it will not render on AMD GPUs
-    };
+    uint32_t format_count = {};
+    vkGetPhysicalDeviceSurfaceFormatsKHR(vulkan_physical_device_, window->surface, &format_count, nullptr);
 
-    // TODO: validate if surface format is available on the current hardware.
+    std::vector<VkSurfaceFormatKHR> formats = {};
+    formats.resize(format_count);
+    vkGetPhysicalDeviceSurfaceFormatsKHR(vulkan_physical_device_, window->surface, &format_count, formats.data());
+
+    if (formats.empty())
+        throw std::runtime_error("The window does not support any surface format.");
+
+    VkSurfaceFormatKHR surface_format = formats.front();
+    for (VkFormat wanted : { VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_B8G8R8A8_SRGB })
+    {
+        auto format = std::ranges::find_if(formats, [&](const VkSurfaceFormatKHR& candidate) {
+            // make sure colour space is non linear otherwise it will not render on AMD GPUs
+            return candidate.format == wanted && candidate.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+        });
+
+        if (format != formats.end()) {
+            surface_format = *format;
+            break;
+        }
+    }
 
     uint32_t mode_count = {};
     vkGetPhysicalDeviceSurfacePresentModesKHR(vulkan_physical_device_, window->surface, &mode_count, nullptr);
@@ -576,11 +599,8 @@ auto VulkanRenderer::SetupSwapchain(Vulkan_Window* window, uint32_t width, uint3
     VK_VALIDATE_RESULT(vk_result);
 
     window->semaphore_count = window->image_count + 1;
-    window->frames.resize(window->image_count);
-    window->semaphores.resize(window->semaphore_count);
-
-    memset(window->semaphores.data(), 0x0, window->semaphores.size() * sizeof(Vulkan_FrameSemaphore));
-    memset(window->frames.data(), 0x0, window->frames.size() * sizeof(Vulkan_Frame));
+    window->frames.assign(window->image_count, {});
+    window->semaphores.assign(window->semaphore_count, {});
 
     if (old_swapchain)
         vkDestroySwapchainKHR(vulkan_device_, old_swapchain, vulkan_allocator_);
@@ -759,7 +779,7 @@ auto VulkanRenderer::Render(ImDrawData* draw_data) -> void
     render_target_->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 }
 
-auto VulkanRenderer::SubmitOverlay(VrOverlay*& overlay) -> void
+auto VulkanRenderer::SubmitOverlay(VrOverlay* overlay) -> void
 {
     vr::VRVulkanTextureData_t vulkanTexure =
     {
@@ -785,7 +805,7 @@ auto VulkanRenderer::SubmitOverlay(VrOverlay*& overlay) -> void
     try {
         overlay->SetTexture(vrTexture);
     }
-    catch (std::exception& ex) {
+    catch (const std::exception& ex) {
         printf("Failed to set overlay texture\n%s\n\n", ex.what());
     }
 }

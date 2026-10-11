@@ -16,7 +16,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # The Vulkan validation layer adds extra reporting that also surfaces validation
 # issues originating from external sources (e.g. SteamVR).
 option(ENABLE_VULKAN_VALIDATION "Enable Vulkan validation layers" OFF)
-option(SPACEOVERRIDE_COPY_TO_BIN "Copy the driver and its resources to <source>/bin after building" ON)
+option(SPACEOVERRIDE_COPY_TO_BIN "Copy the overlay, the driver and their resources to <source>/bin after building" ON)
 option(SPACEOVERRIDE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 
 set(OpenVR_ROOT ${CMAKE_SOURCE_DIR}/3rdparty/OpenVR)
@@ -25,6 +25,7 @@ find_package(OpenVR REQUIRED)
 
 # Include rest of the CMake bindings
 add_subdirectory(3rdparty)
+add_subdirectory(3rdparty/json EXCLUDE_FROM_ALL)
 
 message(STATUS "ENABLE_VULKAN_VALIDATION = ${ENABLE_VULKAN_VALIDATION}")
 
@@ -45,47 +46,63 @@ if (WIN32)
     target_compile_definitions(spaceoverride_common INTERFACE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
 
+set(OVERLAY_SOURCES
+    "src/Main.cpp"
+    "src/core/Calibration.cpp"
+    "src/core/Configuration.cpp"
+    "src/core/ipc/IPCClient.cpp"
+    "src/overlay/EmbeddedFiles.cpp"
+    "src/overlay/DesktopWindow.cpp"
+    "src/overlay/UserInterface.cpp"
+    "src/renderer/VulkanRenderer.cpp"
+)
+
 if (WIN32)
-    add_executable(OpenVR-SpaceOverride
-        "src/Main.cpp"
-        "src/core/Calibration.cpp"
-        "src/core/Configuration.cpp"
-        "src/core/ipc/IPCClient.cpp"
-        "src/overlay/EmbeddedFiles.cpp"
-        "src/overlay/ImGuiWindow.cpp"
-        "src/overlay/UserInterface.cpp"
-        "src/renderer/VulkanRenderer.cpp"
-        "resources/winicon.rc"
+    list(APPEND OVERLAY_SOURCES
+        "src/core/ProfileStore_Win32.cpp"
+        "src/core/ipc/IPCClient_Win32.cpp"
     )
+endif()
 
-    target_include_directories(OpenVR-SpaceOverride PRIVATE
-        "${CMAKE_SOURCE_DIR}/src/core"
-        "${CMAKE_SOURCE_DIR}/src/core/ipc"
-        "${CMAKE_SOURCE_DIR}/src/extension/ImGui/backends"
-        "${CMAKE_SOURCE_DIR}/src/extension/OpenVR"
-        "${CMAKE_SOURCE_DIR}/src/helper"
-        "${CMAKE_SOURCE_DIR}/src/overlay"
-        "${CMAKE_SOURCE_DIR}/src/renderer"
-        "${CMAKE_SOURCE_DIR}/src/shared"
+if (UNIX)
+    list(APPEND OVERLAY_SOURCES
+        "src/core/ProfileStore_Linux.cpp"
+        "src/core/ipc/IPCClient_Linux.cpp"
     )
+endif()
 
-    target_compile_definitions(OpenVR-SpaceOverride
-        PRIVATE
-            _HAS_DEPRECATED_NEGATORS=1
-            _SILENCE_ALL_CXX17_DEPRECATION_WARNINGS
-            $<$<BOOL:${ENABLE_VULKAN_VALIDATION}>:ENABLE_VULKAN_VALIDATION>
-    )
+add_executable(OpenVR-SpaceOverride ${OVERLAY_SOURCES})
 
-    if (MSVC)
-        target_compile_options(OpenVR-SpaceOverride PRIVATE /bigobj)
-    endif()
+# Windows executable icon
+if (WIN32)
+    target_sources(OpenVR-SpaceOverride PRIVATE "resources/winicon.rc")
+endif()
 
-    target_link_libraries(OpenVR-SpaceOverride
-        PRIVATE
-            OpenVR::API
-            ImGui
-            Eigen
-            PicoJSON
+target_compile_definitions(OpenVR-SpaceOverride
+    PRIVATE
+        _HAS_DEPRECATED_NEGATORS=1
+        _SILENCE_ALL_CXX17_DEPRECATION_WARNINGS
+        $<$<BOOL:${ENABLE_VULKAN_VALIDATION}>:ENABLE_VULKAN_VALIDATION>
+)
+
+if (MSVC)
+    target_compile_options(OpenVR-SpaceOverride PRIVATE /bigobj)
+endif()
+
+target_link_libraries(OpenVR-SpaceOverride
+    PRIVATE
+        spaceoverride_common
+        OpenVR::API
+        ImGui
+        Eigen
+        nlohmann_json::nlohmann_json
+)
+
+if (UNIX AND NOT APPLE)
+    set_target_properties(OpenVR-SpaceOverride PROPERTIES
+        BUILD_RPATH "$ORIGIN"
+        INSTALL_RPATH "$ORIGIN"
+        INSTALL_RPATH_USE_LINK_PATH FALSE
     )
 endif()
 
@@ -144,14 +161,38 @@ elseif (UNIX AND NOT APPLE)
     option(SPACEOVERRIDE_STATIC_RUNTIME "Link libstdc++ and libgcc statically" ${HAVE_STATIC_LIBSTDCXX})
     if (SPACEOVERRIDE_STATIC_RUNTIME)
         target_link_options(driver_spaceoverride PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_options(OpenVR-SpaceOverride PRIVATE -static-libstdc++ -static-libgcc)
     else()
         message(STATUS "Static libstdc++ not used, the binaries will depend on this machine's C++ runtime")
     endif()
 endif()
 
+if (WIN32)
+    set(OPENVR_RUNTIME_BINARY "$<TARGET_FILE:OpenVR::API>")
+else()
+    set(OPENVR_RUNTIME_BINARY "${OpenVR_BINARY}")
+endif()
+
+set(OVERLAY_RESOURCES
+    "${CMAKE_SOURCE_DIR}/resources/LICENSE.txt"
+    "${CMAKE_SOURCE_DIR}/resources/LICENSES"
+    "${CMAKE_SOURCE_DIR}/resources/icon.png"
+    "${CMAKE_SOURCE_DIR}/resources/manifest.vrmanifest"
+)
+
 if (SPACEOVERRIDE_COPY_TO_BIN)
     set(CUSTOM_OUTPUT_DIR "${CMAKE_SOURCE_DIR}/bin")
     set(CUSTOM_DRIVER_DIR "${CUSTOM_OUTPUT_DIR}/driver")
+
+    add_custom_command(
+        TARGET OpenVR-SpaceOverride POST_BUILD
+        COMMENT "Copying Overlay, Libraries & Resources"
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CUSTOM_OUTPUT_DIR}
+        COMMAND ${CMAKE_COMMAND} -E copy -t ${CUSTOM_OUTPUT_DIR} $<TARGET_FILE:OpenVR-SpaceOverride>
+        COMMAND ${CMAKE_COMMAND} -E copy -t ${CUSTOM_OUTPUT_DIR} ${OPENVR_RUNTIME_BINARY}
+        COMMAND ${CMAKE_COMMAND} -E copy -t ${CUSTOM_OUTPUT_DIR} ${OVERLAY_RESOURCES}
+        COMMAND_EXPAND_LISTS
+    )
 
     add_custom_command(
         TARGET driver_spaceoverride POST_BUILD
@@ -161,6 +202,10 @@ if (SPACEOVERRIDE_COPY_TO_BIN)
         COMMAND ${CMAKE_COMMAND} -E copy -t ${CUSTOM_DRIVER_DIR}/bin/${OpenVR_PLATFORM} $<TARGET_FILE:driver_spaceoverride>
     )
 endif()
+
+install(TARGETS OpenVR-SpaceOverride RUNTIME DESTINATION .)
+install(FILES ${OPENVR_RUNTIME_BINARY} DESTINATION .)
+install(FILES ${OVERLAY_RESOURCES} DESTINATION .)
 
 install(DIRECTORY spaceoverride/ DESTINATION driver)
 install(TARGETS driver_spaceoverride

@@ -7,15 +7,15 @@
 
 #include <SDL3/SDL.h>
 
-#include "VulkanRenderer.h"
-#include "VrOverlay.h"
-#include "UserInterface.h"
+#include <renderer/VulkanRenderer.h>
+#include <extension/OpenVR/VrOverlay.h>
+#include <overlay/UserInterface.h>
 
-class ImGuiWindow
+class DesktopWindow
 {
 public:
-    explicit ImGuiWindow();
-    auto Initialize(VulkanRenderer*& renderer, VrOverlay*& overlay, const char* name, int width, int height) -> void;
+    explicit DesktopWindow();
+    auto Initialize(VulkanRenderer* renderer, VrOverlay* overlay, const char* name, int width, int height) -> void;
 
     [[nodiscard]] auto Window() const -> SDL_Window* { return window_; };
     [[nodiscard]] auto WindowData() -> Vulkan_Window* { return &window_data_; };
@@ -25,17 +25,16 @@ public:
     auto Hide() -> void;
     auto Show() -> void;
     auto SetMinimizedFromEvent(bool state) -> void;
-    auto Draw(bool dashboardVisible) -> void;
+    auto Draw() -> void;
 
-    auto Destroy(VulkanRenderer*& renderer) -> void;
+    auto Destroy() -> void;
 
 private:
-
     SDL_Window* window_;
     Vulkan_Window window_data_;
     int width_;
     int height_;
     bool window_shown_;
     bool window_minimized_;
-    UserInterface m_userInterface_;
+    UserInterface user_interface_;
 };

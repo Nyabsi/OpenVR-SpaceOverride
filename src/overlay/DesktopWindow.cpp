@@ -1,27 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-#ifdef _WIN32
-#include <Windows.h>
-#endif
-
-#include "ImGuiWindow.h"
+#include "DesktopWindow.h"
 
 #include <imgui.h>
 #include <backends/imgui_impl_sdl3.h>
 #include <backends/imgui_impl_vulkan.h>
 
-#include "imgui_impl_openvr.h"
+#include <extension/ImGui/backends/imgui_impl_openvr.h>
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 
 #include <math.h>
 
-#include "EmbeddedFiles.h"
+#include <format>
+#include <stdexcept>
+
+#include <overlay/EmbeddedFiles.h>
 
 #define IMGUI_NORMALIZED_RGBA(r, g, b, a) ImVec4(((r) / 255.0f), ((g) / 255.0f), ((b) / 255.0f), ((a) / 255.0f))
 
-ImGuiWindow::ImGuiWindow()
+DesktopWindow::DesktopWindow()
 {
     window_ = nullptr;
     window_data_ = {};
@@ -31,31 +30,19 @@ ImGuiWindow::ImGuiWindow()
     window_minimized_ = false;
 }
 
-auto ImGuiWindow::Initialize(VulkanRenderer*& renderer, VrOverlay*& overlay, const char* name, int width, int height) -> void
+auto DesktopWindow::Initialize(VulkanRenderer* renderer, VrOverlay* overlay, const char* name, int width, int height) -> void
 {
     width_ = width;
     height_ = height;
 
     auto sdl_window_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN | SDL_WINDOW_MOUSE_FOCUS;
     window_ = SDL_CreateWindow(name, width, height, sdl_window_flags);
-    if (window_ == nullptr) {
-#ifdef _WIN32
-        MessageBoxA(NULL, SDL_GetError(), "Space Override", MB_OK);
-#else
-        printf("SDL_CreateWindow(): %s\n", SDL_GetError());
-#endif
-        return;
-    }
+    if (window_ == nullptr)
+        throw std::runtime_error(std::format("Failed to create the window ({})", SDL_GetError()));
 
     VkSurfaceKHR surface = {};
-    if (SDL_Vulkan_CreateSurface(window_, renderer->Instance(), renderer->Allocator(), &surface) == 0) {
-#ifdef _WIN32
-        MessageBoxA(NULL, SDL_GetError(), "Space Override", MB_OK);
-#else
-        printf("SDL_Vulkan_CreateSurface(): %s\n", SDL_GetError());
-#endif
-        return;
-    }
+    if (!SDL_Vulkan_CreateSurface(window_, renderer->Instance(), renderer->Allocator(), &surface))
+        throw std::runtime_error(std::format("Failed to create the window surface ({})", SDL_GetError()));
 
     Vulkan_Window* window = &window_data_;
     renderer->SetupWindow(window, surface, width, height);
@@ -219,11 +206,9 @@ auto ImGuiWindow::Initialize(VulkanRenderer*& renderer, VrOverlay*& overlay, con
     ImGui_ImplOpenVR_Init(&openvr_init_info);
 
     renderer->SetupRenderTarget(width, height, render_format);
-
-    m_userInterface_ = {};
 }
 
-auto ImGuiWindow::Show() -> void
+auto DesktopWindow::Show() -> void
 {
     SDL_ShowWindow(window_);
     SDL_RestoreWindow(window_);
@@ -231,19 +216,19 @@ auto ImGuiWindow::Show() -> void
     window_shown_ = true;
 }
 
-auto ImGuiWindow::SetMinimizedFromEvent(bool state) -> void
+auto DesktopWindow::SetMinimizedFromEvent(bool state) -> void
 {
     window_minimized_ = state;
 }
 
-auto ImGuiWindow::Hide() -> void
+auto DesktopWindow::Hide() -> void
 {
     SDL_HideWindow(window_);
 
     window_shown_ = false;
 }
 
-auto ImGuiWindow::Draw(bool dashboardVisible) -> void
+auto DesktopWindow::Draw() -> void
 {
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplSDL3_NewFrame();
@@ -253,12 +238,12 @@ auto ImGuiWindow::Draw(bool dashboardVisible) -> void
 
     ImGui::NewFrame();
 
-    m_userInterface_.Render(dashboardVisible);
+    user_interface_.Render();
 
     ImGui::Render();
 }
 
-auto ImGuiWindow::Destroy(VulkanRenderer*& renderer) -> void
+auto DesktopWindow::Destroy() -> void
 {
     ImGui_ImplOpenVR_Shutdown();
     ImGui_ImplVulkan_Shutdown();

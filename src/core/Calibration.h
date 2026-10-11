@@ -2,317 +2,309 @@
 
 #pragma once
 
-#include <Core>
-#include <openvr.h>
-#include <vector>
-#include <string>
-#include <iostream>
-#include <chrono>
 #include <algorithm>
+#include <chrono>
+#include <string>
+#include <vector>
 
-#include "Protocol.h"
+#include <Eigen/Core>
+#include <openvr.h>
 
-enum class CalibrationState
-{
-	None,
-	Begin,
-	Detect,
-	Sampling,
-	Editing,
+#include <shared/Protocol.h>
+
+enum CalibrationState : uint8_t {
+    CalibrationState_None,
+    CalibrationState_Begin,
+    CalibrationState_Detect,
+    CalibrationState_Sampling,
+    CalibrationState_Editing,
 };
 
 // Every measuring step is preceded by a page that says what is about to happen, so nothing starts
 // sampling while the user is still reading.
-enum class WizardPage
-{
-	None,
-	Intro,
-	DetectIntro,
-	Detecting,
-	TrackerFound,
-	PoseIntro,
-	PoseSampling,
-	Result,
-	FloorIntro,
-	FloorSampling,
-	FloorResult,
-	RecenterIntro,
-	RecenterSampling,
-	Done,
+enum WizardPage : uint8_t {
+    WizardPage_None,
+    WizardPage_Intro,
+    WizardPage_DetectIntro,
+    WizardPage_Detecting,
+    WizardPage_TrackerFound,
+    WizardPage_PoseIntro,
+    WizardPage_PoseSampling,
+    WizardPage_Result,
+    WizardPage_FloorIntro,
+    WizardPage_FloorSampling,
+    WizardPage_FloorResult,
+    WizardPage_RecenterIntro,
+    WizardPage_RecenterSampling,
+    WizardPage_Done,
 };
 
-enum class FloorFixState
-{
-	None,
-	Confirm,
-	Countdown,
-	Measuring,
-	Done,
-	Failed,
+enum FloorFixState : uint8_t {
+    FloorFixState_None,
+    FloorFixState_Confirm,
+    FloorFixState_Countdown,
+    FloorFixState_Measuring,
+    FloorFixState_Done,
+    FloorFixState_Failed,
 };
 
-struct CalibrationContext
-{
-	CalibrationState state = CalibrationState::None;
-	uint32_t targetID;
-
-	Eigen::Vector3d calibratedRotation;
-	Eigen::Vector3d calibratedTranslation;
-	double calibratedScale = 1.0;
-	double targetModelScale = 1.0;
-
-	vr::HmdQuaternion_t relativeRotation = { 1, 0, 0, 0 };
-	vr::HmdVector3d_t relativeTranslation = { 0, 0, 0 };
-	bool validRelativeOffset = false;
-
-	Eigen::Vector3d offsetRotationEuler = Eigen::Vector3d::Zero();
-	Eigen::Vector3d offsetTranslationCm = Eigen::Vector3d::Zero();
-
-	std::string targetTrackingSystem;
-
-	// Which tracking systems get corrected into the target's space.
-	//
-	// Nothing OpenVR exposes says which space a device's poses are actually in, and guessing it
-	// from the tracking system name is wrong in both directions: correcting everything that is not
-	// the target moves devices that are already correct - anything deriving its poses from poses
-	// read back out of OpenVR is one - while correcting only the headset's own system misses a
-	// driver that builds virtual devices from the headset's raw poses under its own name.
-	//
-	// So it is stated rather than inferred. Seeded with the headset's own system, which is the one
-	// case that is always right.
-	std::vector<std::string> syncedSystems;
-
-	bool IsSystemSynced(const std::string &system) const
-	{
-		return std::find(syncedSystems.begin(), syncedSystems.end(), system) != syncedSystems.end();
-	}
-
-	// Residual from the last calibration, in metres. Shown when asking whether to keep it.
-	double calibrationRmsError = 0.0;
-
-	std::string hmdSerial;
-	std::string trackerSerial;
-
-	bool enabled = false;
-	bool validProfile = false;
-	double timeLastTick = 0, timeLastScan = 0;
-	double wantedUpdateInterval = 1.0;
-
-	bool fallbackToSlam = true;
-	bool hideHmdTracker = false;
-	bool continuousSync = true;
-	float predictionTime = 0.0f;
-
-	bool headFilterEnabled = false;
-	protocol::OneEuroParams headFilterParams = { 5.0, 0.8, 1.0 };
-	protocol::OneEuroParams driftFilterParams = { 3.0, 1.3, 0.6 };
-
-	vr::VRNotificationId notificationId = 0;
-
-	enum Speed
-	{
-		FAST = 0,
-		SLOW = 1,
-		VERY_SLOW = 2
-	};
-	Speed calibrationSpeed = FAST;
-
-	vr::TrackedDevicePose_t devicePoses[vr::k_unMaxTrackedDeviceCount];
-
-	struct Chaperone
-	{
-		bool valid = false;
-		bool autoApply = true;
-		std::vector<vr::HmdQuad_t> geometry;
-		vr::HmdMatrix34_t standingCenter;
-		vr::HmdVector2_t playSpaceSize;
-
-		// Whether the boundary we started the session with has been copied yet. Not serialised -
-		// the copy is per-session, taken before the driver pins the universe id.
-		bool seeded = false;
-
-		// Whether the stored boundary has been written into the universe that is live right now.
-		// The headset invents a new universe every session and overwrites anything we set on it,
-		// so rather than fight it for an id, the record is simply written into whichever universe
-		// SteamVR happens to be in each time the override starts. Not serialised.
-		bool appliedForOverride = false;
-	} chaperone;
-
-	// Measures where the floor actually is by averaging a controller resting on it. Not serialised
-	// - the result goes straight into chaperone.standingCenter, which is.
-	struct FloorFix
-	{
-		FloorFixState state = FloorFixState::None;
-
-		// Both controllers are averaged for the whole span and the lower one wins at the end.
-		// Deciding up front on a single frame gets it wrong whenever the other hand happens to be
-		// low at that instant - which is most of the time, since you have just put one down.
-		struct Candidate
-		{
-			uint32_t id = vr::k_unTrackedDeviceIndexInvalid;
-			int samples = 0;
-			double y = 0.0;
-			double roll = 0.0;
-		};
-
-		Candidate left, right;
-
-		// Averaged over a fixed span rather than a fixed number of frames, so the result does not
-		// quietly depend on how fast the device happens to report.
-		static const int sampleSeconds = 5;
-		std::chrono::steady_clock::time_point sampleStart;
-		int secondsLeft = 0;
-
-		uint32_t referenceDevice = vr::k_unTrackedDeviceIndexInvalid;
-
-		// How far the reference device's tracked origin sits above the surface it is lying on -
-		// which is not zero, and depends on the model and on which way up it is.
-		double modelOffset = 0.0;
-
-		std::string message;
-
-		void reset()
-		{
-			state = FloorFixState::None;
-			left = Candidate();
-			right = Candidate();
-			secondsLeft = 0;
-			referenceDevice = vr::k_unTrackedDeviceIndexInvalid;
-			modelOffset = 0.0;
-			message.clear();
-		}
-	} floorFix;
-
-	// Sampling progress, kept as plain numbers so the guidance can follow the sampler itself rather
-	// than a parallel timer that would drift away from it.
-	int sampleProgress = 0;
-	int sampleTarget = 0;
-
-	// Holds the sampler between detection finishing and the head-movement step actually starting.
-	bool samplingPaused = false;
-
-	struct Wizard
-	{
-		WizardPage page = WizardPage::None;
-
-		// Raised when Next is pressed on a result the residual says is poor, so accepting it is a
-		// deliberate second action instead of something to click past.
-		bool confirmPoorResult = false;
-
-		// Which of the four head movements is being asked for, and how long each one gets.
-		//
-		// The duration is worked out from how many samples the sampler wants, so the four movements
-		// span the whole run instead of finishing at some unrelated moment - a fixed five seconds
-		// each is twenty seconds of instructions over a five second sample at the fast setting.
-		static const int poseSteps = 4;
-		int poseStepSeconds = 5;
-		int poseStep = 0;
-
-		static const int recenterSeconds = 5;
-
-		std::chrono::steady_clock::time_point stepStart;
-		int secondsLeft = 0;
-
-		// Why the last attempt stopped. Detection can fail for several different reasons and they
-		// each want a different response from the user, so sending them back to the instructions
-		// without saying which one happened just looks like nothing happened.
-		std::string message;
-
-		// What detection picked, shown so it can be rejected before anything is measured against it.
-		std::string trackerLabel;
-
-		void reset()
-		{
-			page = WizardPage::None;
-			confirmPoorResult = false;
-			poseStep = 0;
-			secondsLeft = 0;
-			message.clear();
-			trackerLabel.clear();
-		}
-	} wizard;
-
-	void Clear()
-	{
-		chaperone.geometry.clear();
-		chaperone.standingCenter = vr::HmdMatrix34_t();
-		chaperone.playSpaceSize = vr::HmdVector2_t();
-		chaperone.valid = false;
-
-		calibratedRotation = Eigen::Vector3d();
-		calibratedTranslation = Eigen::Vector3d();
-		calibratedScale = 1.0;
-		targetModelScale = 1.0;
-		relativeRotation = { 1, 0, 0, 0 };
-		relativeTranslation = { 0, 0, 0 };
-		validRelativeOffset = false;
-		offsetRotationEuler = Eigen::Vector3d::Zero();
-		offsetTranslationCm = Eigen::Vector3d::Zero();
-		targetTrackingSystem = "";
-		hmdSerial = "";
-		trackerSerial = "";
-		enabled = false;
-		validProfile = false;
-		continuousSync = true;
-	}
-
-	size_t SampleCount()
-	{
-		switch (calibrationSpeed)
-		{
-		case FAST:
-			return 100;
-		case SLOW:
-			return 250;
-		case VERY_SLOW:
-			return 500;
-		}
-		return 100;
-	}
-
+enum CalibrationSpeed : uint8_t {
+    CalibrationSpeed_Fast = 0,
+    CalibrationSpeed_Slow = 1,
+    CalibrationSpeed_VerySlow = 2,
 };
 
-extern CalibrationContext CalCtx;
+struct CalibrationContext {
+    using Clock = std::chrono::steady_clock;
 
-void InitCalibrator();
-void CalibrationTick(double time);
-void StartCalibration();
-void LoadChaperoneBounds();
-void ApplyChaperoneBounds();
+    struct Chaperone {
+        bool valid = false;
+        bool auto_apply = true;
+        std::vector<vr::HmdQuad_t> geometry;
+        vr::HmdMatrix34_t standing_center = {};
+        vr::HmdVector2_t play_space_size = {};
+
+        // Whether the boundary we started the session with has been copied yet. Not serialised -
+        // the copy is per-session, taken before the driver pins the universe id.
+        bool seeded = false;
+
+        // Whether the stored boundary has been written into the universe that is live right now.
+        // The headset invents a new universe every session and overwrites anything we set on it,
+        // so rather than fight it for an id, the record is simply written into whichever universe
+        // SteamVR happens to be in each time the override starts. Not serialised.
+        bool applied_for_override = false;
+    };
+
+    // Measures where the floor actually is by averaging a controller resting on it. Not serialised
+    // - the result goes straight into chaperone.standing_center, which is.
+    struct FloorFix {
+        // Both controllers are averaged for the whole span and the lower one wins at the end.
+        // Deciding up front on a single frame gets it wrong whenever the other hand happens to be
+        // low at that instant - which is most of the time, since you have just put one down.
+        struct Candidate {
+            uint32_t id = vr::k_unTrackedDeviceIndexInvalid;
+            int samples = 0;
+            double y = 0.0;
+            double roll = 0.0;
+        };
+
+        // Averaged over a fixed span rather than a fixed number of frames, so the result does not
+        // quietly depend on how fast the device happens to report.
+        static constexpr int SampleSeconds = 5;
+
+        FloorFixState state = FloorFixState_None;
+
+        Candidate left, right;
+
+        Clock::time_point sample_start;
+        int seconds_left = 0;
+
+        uint32_t reference_device = vr::k_unTrackedDeviceIndexInvalid;
+
+        // How far the reference device's tracked origin sits above the surface it is lying on -
+        // which is not zero, and depends on the model and on which way up it is.
+        double model_offset = 0.0;
+
+        std::string message;
+
+        auto Reset() -> void {
+            state = FloorFixState_None;
+            left = Candidate();
+            right = Candidate();
+            seconds_left = 0;
+            reference_device = vr::k_unTrackedDeviceIndexInvalid;
+            model_offset = 0.0;
+            message.clear();
+        }
+    };
+
+    struct Wizard {
+        // Which of the four head movements is being asked for, and how long each one gets.
+        //
+        // The duration is worked out from how many samples the sampler wants, so the four movements
+        // span the whole run instead of finishing at some unrelated moment - a fixed five seconds
+        // each is twenty seconds of instructions over a five second sample at the fast setting.
+        static constexpr int PoseSteps = 4;
+        static constexpr int RecenterSeconds = 5;
+
+        WizardPage page = WizardPage_None;
+
+        // Raised when Next is pressed on a result the residual says is poor, so accepting it is a
+        // deliberate second action instead of something to click past.
+        bool confirm_poor_result = false;
+
+        int pose_step_seconds = 5;
+        int pose_step = 0;
+
+        Clock::time_point step_start;
+        int seconds_left = 0;
+
+        // Why the last attempt stopped. Detection can fail for several different reasons and they
+        // each want a different response from the user, so sending them back to the instructions
+        // without saying which one happened just looks like nothing happened.
+        std::string message;
+
+        // What detection picked, shown so it can be rejected before anything is measured against it.
+        std::string tracker_label;
+
+        auto Reset() -> void {
+            page = WizardPage_None;
+            confirm_poor_result = false;
+            pose_step = 0;
+            seconds_left = 0;
+            message.clear();
+            tracker_label.clear();
+        }
+    };
+
+    CalibrationState state = CalibrationState_None;
+    uint32_t target_id = vr::k_unTrackedDeviceIndexInvalid;
+
+    Eigen::Vector3d calibrated_rotation = Eigen::Vector3d::Zero();
+    Eigen::Vector3d calibrated_translation = Eigen::Vector3d::Zero();
+    double calibrated_scale = 1.0;
+    double target_model_scale = 1.0;
+
+    vr::HmdQuaternion_t relative_rotation = { 1, 0, 0, 0 };
+    vr::HmdVector3d_t relative_translation = { 0, 0, 0 };
+    bool valid_relative_offset = false;
+
+    Eigen::Vector3d offset_rotation_euler = Eigen::Vector3d::Zero();
+    Eigen::Vector3d offset_translation_cm = Eigen::Vector3d::Zero();
+
+    std::string target_tracking_system;
+
+    // Which tracking systems get corrected into the target's space.
+    //
+    // Nothing OpenVR exposes says which space a device's poses are actually in, and guessing it
+    // from the tracking system name is wrong in both directions: correcting everything that is not
+    // the target moves devices that are already correct - anything deriving its poses from poses
+    // read back out of OpenVR is one - while correcting only the headset's own system misses a
+    // driver that builds virtual devices from the headset's raw poses under its own name.
+    //
+    // So it is stated rather than inferred. Seeded with the headset's own system, which is the one
+    // case that is always right.
+    std::vector<std::string> synced_systems;
+
+    // Residual from the last calibration, in metres. Shown when asking whether to keep it.
+    double calibration_rms_error = 0.0;
+
+    std::string hmd_serial;
+    std::string tracker_serial;
+
+    bool enabled = false;
+    bool valid_profile = false;
+    double time_last_tick = 0, time_last_scan = 0;
+    double wanted_update_interval = 1.0;
+
+    bool fallback_to_slam = true;
+    bool hide_hmd_tracker = false;
+    bool continuous_sync = true;
+    float prediction_time = 0.0f;
+
+    bool head_filter_enabled = false;
+    protocol::OneEuroParams head_filter_params = { 5.0, 0.8, 1.0 };
+    protocol::OneEuroParams drift_filter_params = { 3.0, 1.3, 0.6 };
+
+    vr::VRNotificationId notification_id = 0;
+
+    CalibrationSpeed calibration_speed = CalibrationSpeed_Fast;
+
+    vr::TrackedDevicePose_t device_poses[vr::k_unMaxTrackedDeviceCount] = {};
+
+    Chaperone chaperone;
+    FloorFix floor_fix;
+
+    // Sampling progress, kept as plain numbers so the guidance can follow the sampler itself rather
+    // than a parallel timer that would drift away from it.
+    int sample_progress = 0;
+    int sample_target = 0;
+
+    // Holds the sampler between detection finishing and the head-movement step actually starting.
+    bool sampling_paused = false;
+
+    Wizard wizard;
+
+    [[nodiscard]] auto IsSystemSynced(const std::string& system) const -> bool { return std::find(synced_systems.begin(), synced_systems.end(), system) != synced_systems.end(); }
+
+    auto Clear() -> void {
+        chaperone.geometry.clear();
+        chaperone.standing_center = {};
+        chaperone.play_space_size = {};
+        chaperone.valid = false;
+
+        calibrated_rotation = Eigen::Vector3d::Zero();
+        calibrated_translation = Eigen::Vector3d::Zero();
+        calibrated_scale = 1.0;
+        target_model_scale = 1.0;
+        relative_rotation = { 1, 0, 0, 0 };
+        relative_translation = { 0, 0, 0 };
+        valid_relative_offset = false;
+        offset_rotation_euler = Eigen::Vector3d::Zero();
+        offset_translation_cm = Eigen::Vector3d::Zero();
+        target_tracking_system = "";
+        hmd_serial = "";
+        tracker_serial = "";
+        enabled = false;
+        valid_profile = false;
+        continuous_sync = true;
+    }
+
+    [[nodiscard]] auto SampleCount() const -> size_t {
+        switch (calibration_speed)
+        {
+        case CalibrationSpeed_Fast:
+            return 100;
+        case CalibrationSpeed_Slow:
+            return 250;
+        case CalibrationSpeed_VerySlow:
+            return 500;
+        }
+        return 100;
+    }
+};
+
+extern CalibrationContext g_calibration;
+
+auto InitCalibrator() -> void;
+auto CalibrationTick(double time) -> void;
+auto StartCalibration() -> void;
+auto LoadChaperoneBounds() -> void;
+auto ApplyChaperoneBounds() -> void;
 
 // Keeps the boundary alive across sessions: copies the one we started with, re-applies it into the
 // universe the driver pins, and re-captures whenever the user finishes room setup. Event-driven -
 // see the definition for why it is not a per-tick comparison.
-void UpdateBoundary(CalibrationContext &ctx, bool overrideActive);
+auto UpdateBoundary(CalibrationContext& ctx, bool override_active) -> void;
 
 // Put a controller flat on the floor and call this. It averages it for a moment, works out how far
 // the device's tracked origin sits above the surface, and moves the stored boundary's standing
 // origin to match - one write, geometry and floor together, so there is no save-adjust-save order
 // to get wrong.
-void StartFloorFix(CalibrationContext &ctx);
-void UpdateFloorFix(CalibrationContext &ctx);
+auto StartFloorFix(CalibrationContext& ctx) -> void;
+auto UpdateFloorFix(CalibrationContext& ctx) -> void;
 
 // Guided setup, one step per page: pose, result, floor, recentre.
-void StartWizard(CalibrationContext &ctx);
-void WizardNext(CalibrationContext &ctx);
-void WizardBack(CalibrationContext &ctx);
-void UpdateWizard(CalibrationContext &ctx);
+auto StartWizard(CalibrationContext& ctx) -> void;
+auto WizardNext(CalibrationContext& ctx) -> void;
+auto WizardBack(CalibrationContext& ctx) -> void;
+auto UpdateWizard(CalibrationContext& ctx) -> void;
 
 // Which way to move the head for the step being asked for right now.
-const char *WizardPoseInstruction(const CalibrationContext &ctx);
+[[nodiscard]] auto WizardPoseInstruction(const CalibrationContext& ctx) -> const char*;
 
-// Big centred countdown, or nullptr on pages that are not timing anything.
-bool WizardCountdown(const CalibrationContext &ctx, int &secondsLeft, const char *&caption);
+[[nodiscard]] auto WizardCountdown(const CalibrationContext& ctx, int& seconds_left, const char*& caption) -> bool;
 
 // Head height above the stored floor, and a nudge for when it reads wrong. Moving the floor is what
 // changes it - the head is wherever it is.
-double WizardStandingHeight(const CalibrationContext &ctx);
-void WizardAdjustHeight(CalibrationContext &ctx, double deltaMeters);
+[[nodiscard]] auto WizardStandingHeight(const CalibrationContext& ctx) -> double;
+auto WizardAdjustHeight(CalibrationContext& ctx, double delta_meters) -> void;
 
 // Writes an empty boundary - no quads, just a play space and a standing pose - so the universe has
 // a chaperone record and SteamVR stops asking for room setup, which is what takes it down on these
 // headsets. Nothing is drawn, and no walls are invented.
-void BuildBoundary(CalibrationContext &ctx, float sizeX = 2.0f, float sizeZ = 2.0f);
-void SendOneEuroParams();
-void BeginOffsetEditing(CalibrationContext &ctx);
-void ApplyOffsetEditing(CalibrationContext &ctx);
+auto BuildBoundary(CalibrationContext& ctx, float size_x = 2.0f, float size_z = 2.0f) -> void;
+
+auto SendOneEuroParams() -> void;
+auto BeginOffsetEditing(CalibrationContext& ctx) -> void;
+auto ApplyOffsetEditing(CalibrationContext& ctx) -> void;

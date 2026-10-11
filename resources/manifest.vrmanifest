@@ -5,6 +5,7 @@
       "app_key": "Nyabsi.SpaceOverride",
       "launch_type": "binary",
       "binary_path_windows": "OpenVR-SpaceOverride.exe",
+      "binary_path_linux": "OpenVR-SpaceOverride",
       "is_dashboard_overlay": true,
 
       "strings": {

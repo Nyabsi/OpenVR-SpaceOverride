@@ -1,13 +1,9 @@
 # Extra CMake bindings for 3rdparty libraries that don't have them.
 
-include(${CMAKE_ROOT}/Modules/ExternalProject.cmake)
-
 set(thirdparty_ROOT ${CMAKE_SOURCE_DIR}/3rdparty)
 
 set(SDL_ROOT ${thirdparty_ROOT}/SDL)
 set(ImGui_ROOT ${thirdparty_ROOT}/ImGui)
-set(Eigen_ROOT ${thirdparty_ROOT}/Eigen)
-set(PicoJson_ROOT ${thirdparty_ROOT}/PicoJSON)
 set(MinHook_ROOT ${thirdparty_ROOT}/MinHook)
 
 find_package(Vulkan REQUIRED)
@@ -26,24 +22,20 @@ target_include_directories(vulkan INTERFACE ${Vulkan_INCLUDE_DIRS})
 add_library(ImGui STATIC
     ${ImGui_ROOT}/backends/imgui_impl_vulkan.cpp
     ${ImGui_ROOT}/backends/imgui_impl_sdl3.cpp
-	${CMAKE_SOURCE_DIR}/src/extension/ImGui/backends/imgui_impl_openvr.cpp
     ${ImGui_ROOT}/imgui.cpp
-	${ImGui_ROOT}/imgui_draw.cpp
-	${ImGui_ROOT}/imgui_tables.cpp
-	${ImGui_ROOT}/imgui_widgets.cpp
+    ${ImGui_ROOT}/imgui_draw.cpp
+    ${ImGui_ROOT}/imgui_tables.cpp
+    ${ImGui_ROOT}/imgui_widgets.cpp
+    # custom ImGui OpenVR backend
+    ${CMAKE_SOURCE_DIR}/src/extension/ImGui/backends/imgui_impl_openvr.cpp
 )
 
-target_include_directories(ImGui PUBLIC ${ImGui_ROOT} ${CMAKE_SOURCE_DIR}/src/extension/ImGui/backends)
+target_include_directories(ImGui PUBLIC ${ImGui_ROOT})
 target_link_libraries(ImGui PUBLIC SDL3::SDL3 vulkan OpenVR::API)
 
 add_library(Eigen INTERFACE)
 
-target_include_directories(Eigen INTERFACE ${Eigen_ROOT})
-
-# TODO replace PicoJSON with different impl
-add_library(PicoJSON INTERFACE)
-
-target_include_directories(PicoJSON INTERFACE ${PicoJson_ROOT})
+target_include_directories(Eigen SYSTEM INTERFACE ${thirdparty_ROOT})
 
 if (WIN32)
     add_library(MinHook STATIC

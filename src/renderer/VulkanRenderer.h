@@ -5,7 +5,7 @@
 #include <memory>
 #include <atomic>
 #include <vector>
-#include <functional>
+#include <string>
 
 #include <vulkan/vulkan.h>
 
@@ -14,7 +14,7 @@
 
 #include <openvr.h>
 
-#include "VrOverlay.h"
+#include <extension/OpenVR/VrOverlay.h>
 
 struct Vulkan_Frame;
 struct Vulkan_FrameSemaphore;
@@ -48,11 +48,6 @@ struct Vulkan_Window
     std::vector<Vulkan_Frame> frames;
     std::vector<Vulkan_FrameSemaphore> semaphores;
     bool is_minimized;
-
-    Vulkan_Window()
-    {
-        memset((void*)this, 0, sizeof(*this));
-    }
 };
 
 struct Vulkan_RenderTarget
@@ -69,11 +64,6 @@ struct Vulkan_RenderTarget
     VkQueue queue;
     VkImageLayout layout;
     VkClearValue clear_value;
-
-    Vulkan_RenderTarget()
-    {
-        memset((void*)this, 0, sizeof(*this));
-    }
 };
 
 class VulkanRenderer {
@@ -97,7 +87,7 @@ public:
     auto SetupSwapchain(Vulkan_Window* window, uint32_t width, uint32_t height) -> void;
 
     auto Render(ImDrawData* draw_data) -> void;
-    auto SubmitOverlay(VrOverlay*& overlay) -> void;
+    auto SubmitOverlay(VrOverlay* overlay) -> void;
     auto BlitToWindow(Vulkan_Window* window) -> void;
     auto Present(Vulkan_Window* window) -> void;
 

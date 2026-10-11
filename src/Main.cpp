@@ -1,69 +1,65 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 #ifdef _WIN32
-#include <Windows.h>
+#include <windows.h>
 #endif
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <direct.h>
 
+#include <format>
+#include <memory>
 #include <string>
-#include <thread>
-#include <chrono>
 
 #include <imgui.h>
 #include <backends/imgui_impl_sdl3.h>
 #include <backends/imgui_impl_vulkan.h>
 
 #include <SDL3/SDL.h>
-#include <SDL3/SDL_mouse.h>
-#include <SDL3/SDL_vulkan.h>
 
 #include <openvr.h>
 
-#include "VulkanRenderer.h"
-#include "VulkanHelper.h"
+#include <config.hpp>
 
-#include "ImGuiWindow.h"
+#include <renderer/VulkanRenderer.h>
+#include <helper/VulkanHelper.h>
+#include <helper/ErrorHelper.h>
 
-#include "VrOverlay.h"
-#include "VrUtils.h"
+#include <core/Calibration.h>
+#include <core/Configuration.h>
 
-#include "imgui_impl_openvr.h"
+#include <overlay/DesktopWindow.h>
 
-#include "Calibration.h"
-#include "Configuration.h"
-#include "UserInterface.h"
+#include <extension/ImGui/backends/imgui_impl_openvr.h>
+#include <extension/OpenVR/VrOverlay.h>
+#include <extension/OpenVR/VrUtils.h>
 
 #ifdef _WIN32
-extern "C" __declspec(dllexport) unsigned long NvOptimusEnablement = 0x00000001;
-extern "C" __declspec(dllexport) unsigned long AmdPowerXpressRequestHighPerformance = 0x00000001;
+extern "C" {
+    __declspec(dllexport) unsigned long NvOptimusEnablement = 0x00000001;
+    __declspec(dllexport) unsigned long AmdPowerXpressRequestHighPerformance = 0x00000001;
+}
 #endif
 
-using namespace std::chrono_literals;
+#define WIN_WIDTH       1200
+#define WIN_HEIGHT      800
 
-static VulkanRenderer* g_vulkanRenderer = new VulkanRenderer();
-static ImGuiWindow* g_imGuiWindow = new ImGuiWindow();
-static VrOverlay* g_overlay = new VrOverlay();
+#define COMMAND_FAILED  -2
 
-static vr::VROverlayHandle_t g_notifyOverlayHandle = vr::k_ulOverlayHandleInvalid;
+#ifdef _WIN32
+#define PATH_SEPARATOR  "\\"
+#else
+#define PATH_SEPARATOR  "/"
+#endif
+
+std::unique_ptr<VulkanRenderer> g_vulkanRenderer;
+std::unique_ptr<DesktopWindow> g_desktopWindow;
+std::unique_ptr<VrOverlay> g_overlay;
 
 static uint64_t g_last_frame_time = SDL_GetTicksNS();
 static float g_hmd_refresh_rate = 90.0f;
 static bool g_ticking = true;
 static bool g_dashboard_was_visible = false;
-static bool g_tracking_lost = false;
-static uint64_t g_tracking_lost_time = 0;
-
-#define APP_KEY     "Nyabsi.SpaceOverride"
-#define APP_NAME    "Space Override"
-#define NOTIFY_KEY  "Nyabsi.SpaceOverrideNotifier"
-
-#define WIN_WIDTH   1200
-#define WIN_HEIGHT  800
-
-static auto HandleCommandLine(int argc, char** argv) -> void;
 
 static auto UpdateApplicationRefreshRate() -> void
 {
@@ -72,100 +68,137 @@ static auto UpdateApplicationRefreshRate() -> void
         hmd_properties.CheckConnection();
         g_hmd_refresh_rate = hmd_properties.GetFloat(vr::Prop_DisplayFrequency_Float);
     }
-    catch (std::exception& ex) {
+    catch (const std::exception& ex) {
         printf("%s\n\n", ex.what());
     }
+}
+
+static auto InstalledFile(const std::string& name) -> std::string
+{
+    const char* base_path = SDL_GetBasePath();
+    if (base_path == nullptr)
+        throw std::runtime_error(std::format("Failed to find where the application is installed ({})", SDL_GetError()));
+
+    return base_path + name;
+}
+
+static auto EnableSetting(const char* section, const char* key) -> void
+{
+    vr::EVRSettingsError result = vr::VRSettingsError_None;
+
+    bool enabled = vr::VRSettings()->GetBool(section, key, &result);
+    if (result != vr::VRSettingsError_None)
+        throw std::runtime_error(std::format("Could not read \"{}\" setting: {}", key, vr::VRSettings()->GetSettingsErrorNameFromEnum(result)));
+
+    if (enabled)
+        return;
+
+    vr::VRSettings()->SetBool(section, key, true, &result);
+    if (result != vr::VRSettingsError_None)
+        throw std::runtime_error(std::format("Could not set \"{}\" setting: {}", key, vr::VRSettings()->GetSettingsErrorNameFromEnum(result)));
+
+    fprintf(stderr, "Enabled \"%s\" setting\n", key);
 }
 
 static auto ActivateMultipleDrivers() -> void
 {
-    vr::EVRSettingsError settingsError = vr::VRSettingsError_None;
-    bool enabled = vr::VRSettings()->GetBool(vr::k_pch_SteamVR_Section, vr::k_pch_SteamVR_ActivateMultipleDrivers_Bool, &settingsError);
+    EnableSetting(vr::k_pch_SteamVR_Section, vr::k_pch_SteamVR_ActivateMultipleDrivers_Bool);
+}
 
-    if (settingsError != vr::VRSettingsError_None) {
-        std::string err = "Could not read \"" + std::string(vr::k_pch_SteamVR_ActivateMultipleDrivers_Bool) + "\" setting: "
-            + vr::VRSettings()->GetSettingsErrorNameFromEnum(settingsError);
-        throw std::runtime_error(err);
-    }
+static auto PrintRuntimePath() -> void
+{
+    char runtime_path[1024] = {};
+    uint32_t path_len = {};
 
-    if (!enabled) {
-        vr::VRSettings()->SetBool(vr::k_pch_SteamVR_Section, vr::k_pch_SteamVR_ActivateMultipleDrivers_Bool, true, &settingsError);
-        if (settingsError != vr::VRSettingsError_None) {
-            std::string err = "Could not set \"" + std::string(vr::k_pch_SteamVR_ActivateMultipleDrivers_Bool) + "\" setting: "
-                + vr::VRSettings()->GetSettingsErrorNameFromEnum(settingsError);
-            throw std::runtime_error(err);
+    if (!vr::VR_GetRuntimePath(runtime_path, sizeof(runtime_path), &path_len))
+        throw std::runtime_error("Could not find where the OpenVR runtime is installed");
+
+    printf("%s", runtime_path);
+}
+
+static auto InstallManifest() -> void
+{
+    if (OpenVRManifestInstalled(APP_KEY)) {
+        char old_path[1024] = {};
+        vr::EVRApplicationError result = vr::VRApplicationError_None;
+        vr::VRApplications()->GetApplicationPropertyString(APP_KEY, vr::VRApplicationProperty_WorkingDirectory_String, old_path, sizeof(old_path), &result);
+
+        if (result == vr::VRApplicationError_None) {
+            std::string old_manifest = std::string(old_path) + PATH_SEPARATOR + "manifest.vrmanifest";
+            vr::VRApplications()->RemoveApplicationManifest(old_manifest.c_str());
         }
-        fprintf(stderr, "Enabled \"%s\" setting\n", vr::k_pch_SteamVR_ActivateMultipleDrivers_Bool);
     }
+
+    OpenVRManifestInstall(InstalledFile("manifest.vrmanifest"));
+    vr::VRApplications()->SetApplicationAutoLaunch(APP_KEY, true);
 }
 
-static auto CreateNotificationOverlay() -> void
+static auto RemoveManifest() -> void
 {
-    vr::VROverlay()->CreateOverlay(NOTIFY_KEY, "Space Override Notification", &g_notifyOverlayHandle);
-
-    vr::HmdMatrix34_t m = {
-        1.0f, 0.0f, 0.0f,  0.0f,
-        0.0f, 1.0f, 0.0f,  0.0f,
-        0.0f, 0.0f, 1.0f, -2.0f
-    };
-
-    vr::VROverlay()->SetOverlayTransformTrackedDeviceRelative(g_notifyOverlayHandle, vr::k_unTrackedDeviceIndex_Hmd, &m);
+    if (OpenVRManifestInstalled(APP_KEY))
+        vr::VRApplications()->RemoveApplicationManifest(InstalledFile("manifest.vrmanifest").c_str());
 }
 
-static auto ShowNotification(const char* text) -> vr::VRNotificationId
+static auto HandleCommandLine(const std::string& arg) -> int
 {
-    if (g_notifyOverlayHandle == vr::k_ulOverlayHandleInvalid)
-        return 0;
+    void (*command)() = nullptr;
 
-    vr::VRNotificationId id = 0;
-    vr::VRNotifications()->CreateNotification(
-        g_notifyOverlayHandle, 0, vr::EVRNotificationType_Persistent,
-        text, vr::EVRNotificationStyle_None, nullptr, &id
-    );
+    if (arg == "-openvrpath")
+        command = []() { PrintRuntimePath(); };
+    else if (arg == "-installmanifest")
+        command = []() { InstallManifest(); };
+    else if (arg == "-removemanifest")
+        command = []() { RemoveManifest(); };
+    else if (arg == "-activatemultipledrivers")
+        command = []() { ActivateMultipleDrivers(); };
 
-    return id;
+    if (command == nullptr) {
+        fprintf(stderr, "Unknown option: %s\n", arg.c_str());
+        return COMMAND_FAILED;
+    }
+
+    int exit_code = EXIT_SUCCESS;
+
+    try {
+        OpenVRInit(vr::VRApplication_Utility);
+        command();
+    }
+    catch (const std::exception& ex) {
+        fprintf(stderr, "%s\n", ex.what());
+        exit_code = COMMAND_FAILED;
+    }
+
+    vr::VR_Shutdown();
+
+    return exit_code;
 }
 
-int main(int argc, char** argv)
-{
+int main(
+    int argc,
+    char** argv
+) try {
+    if (argc > 1)
+        return HandleCommandLine(argv[1]);
+
 #ifdef _WIN32
     ShowWindow(GetConsoleWindow(), SW_HIDE);
 #endif
-    HandleCommandLine(argc, argv);
+
+    g_vulkanRenderer = std::make_unique<VulkanRenderer>();
+    g_desktopWindow = std::make_unique<DesktopWindow>();
+    g_overlay = std::make_unique<VrOverlay>();
 
     try {
         OpenVRInit(vr::VRApplication_Background);
         ActivateMultipleDrivers();
-    }
-    catch (std::exception& ex) {
-#ifdef _WIN32
-        MessageBoxA(NULL, ex.what(), APP_NAME, MB_OK);
-#else
-        printf("%s\n\n", ex.what());
-#endif
-        return EXIT_FAILURE;
-    }
 
-    UpdateApplicationRefreshRate();
+        UpdateApplicationRefreshRate();
 
-    try {
-        if (!OpenVRManifestInstalled(APP_KEY)) OpenVRManifestInstall();
-    }
-    catch (std::exception& ex) {
-#ifdef _WIN32
-        MessageBoxA(NULL, ex.what(), APP_NAME, MB_OK);
-#else
-        printf("%s\n\n", ex.what());
-#endif
-        return EXIT_FAILURE;
-    }
+        if (!OpenVRManifestInstalled(APP_KEY))
+            OpenVRManifestInstall(InstalledFile("manifest.vrmanifest"));
 
-    try {
         g_overlay->Create(vr::VROverlayType_Dashboard, APP_KEY, APP_NAME);
-
-        std::string thumbnail_path = SDL_GetBasePath();
-        thumbnail_path += "\\icon.png";
-        g_overlay->SetThumbnail(thumbnail_path);
+        g_overlay->SetThumbnail(InstalledFile("icon.png"));
 
         g_overlay->SetInputMethod(vr::VROverlayInputMethod_Mouse);
         g_overlay->SetWidth(3.0f);
@@ -173,51 +206,21 @@ int main(int argc, char** argv)
         g_overlay->EnableFlag(vr::VROverlayFlags_SendVRDiscreteScrollEvents);
         g_overlay->EnableFlag(vr::VROverlayFlags_EnableClickStabilization);
 
-        CreateNotificationOverlay();
-    }
-    catch (std::exception& ex) {
-#ifdef _WIN32
-        MessageBoxA(NULL, ex.what(), APP_NAME, MB_OK);
-#else
-        printf("%s\n\n", ex.what());
-#endif
-        return EXIT_FAILURE;
-    }
+        if (!SDL_Init(SDL_INIT_VIDEO))
+            throw std::runtime_error(SDL_GetError());
 
-    if (!SDL_Init(SDL_INIT_VIDEO)) {
-#ifdef _WIN32
-        MessageBoxA(NULL, SDL_GetError(), APP_NAME, MB_OK);
-#else
-        printf("%s\n\n", SDL_GetError());
-#endif
-        return EXIT_FAILURE;
-    }
-
-    try {
         g_vulkanRenderer->Initialize();
-        g_imGuiWindow->Initialize(g_vulkanRenderer, g_overlay, APP_NAME, WIN_WIDTH, WIN_HEIGHT);
-        g_imGuiWindow->Show();
-    } catch (std::exception& ex) {
-#ifdef _WIN32
-        MessageBoxA(NULL, ex.what(), APP_NAME, MB_OK);
-#else
-        printf("%s\n\n", ex.what());
-#endif
+        g_desktopWindow->Initialize(g_vulkanRenderer.get(), g_overlay.get(), APP_NAME, WIN_WIDTH, WIN_HEIGHT);
+        g_desktopWindow->Show();
+
+        InitCalibrator();
+    }
+    catch (const std::exception& ex) {
+        ErrorHelper::Show(std::format("Failed to initialize.\nReason: {}", ex.what()));
         return EXIT_FAILURE;
     }
 
-    try {
-        InitCalibrator();
-        LoadProfile(CalCtx);
-    }
-    catch (std::exception& ex) {
-#ifdef _WIN32
-        MessageBoxA(NULL, ex.what(), APP_NAME, MB_OK);
-#else
-        printf("%s\n\n", ex.what());
-#endif
-        return EXIT_FAILURE;
-    }
+    LoadProfile(g_calibration);
 
     SDL_Event event = {};
     vr::VREvent_t vr_event = {};
@@ -228,12 +231,12 @@ int main(int argc, char** argv)
         {
             ImGui_ImplSDL3_ProcessEvent(&event);
 
-            if (event.type == SDL_EVENT_WINDOW_MINIMIZED && event.window.windowID == SDL_GetWindowID(g_imGuiWindow->Window()))
-                g_imGuiWindow->SetMinimizedFromEvent(true);
-            if (event.type == SDL_EVENT_WINDOW_RESTORED && event.window.windowID == SDL_GetWindowID(g_imGuiWindow->Window()))
-                g_imGuiWindow->SetMinimizedFromEvent(false);
-            if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == SDL_GetWindowID(g_imGuiWindow->Window()))
-                g_imGuiWindow->Hide();
+            if (event.type == SDL_EVENT_WINDOW_MINIMIZED && event.window.windowID == SDL_GetWindowID(g_desktopWindow->Window()))
+                g_desktopWindow->SetMinimizedFromEvent(true);
+            if (event.type == SDL_EVENT_WINDOW_RESTORED && event.window.windowID == SDL_GetWindowID(g_desktopWindow->Window()))
+                g_desktopWindow->SetMinimizedFromEvent(false);
+            if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == SDL_GetWindowID(g_desktopWindow->Window()))
+                g_desktopWindow->Hide();
             if (event.type == SDL_EVENT_QUIT)
                 g_ticking = false;
         }
@@ -253,35 +256,6 @@ int main(int argc, char** argv)
                     }
                     break;
                 }
-                case vr::VREvent_TrackedDeviceUserInteractionStarted:
-                {
-                    /*
-                    auto activityLevel = vr::VRSystem()->GetTrackedDeviceActivityLevel(CalCtx.targetID);
-                    if ((activityLevel == vr::k_EDeviceActivityLevel_UserInteraction || activityLevel == vr::k_EDeviceActivityLevel_UserInteraction_Timeout) && g_tracking_lost) {
-                        if (SDL_GetTicks() - g_tracking_lost_time >= (30 * 1000)) {
-                            CalCtx.Clear();
-                            std::thread([]() {
-                                std::this_thread::sleep_for(3000ms);
-                                CalCtx.notificationId = ShowNotification("Tracking lost - Currently recalibrating, please follow the calibration instructions.\n\nLook left, Look center, Look right, Look center, Look up, Look center.");
-                                StartCalibration();
-                            }).detach();
-                        }
-                        g_tracking_lost = false;
-                    }
-                    */
-                    break;
-                }
-                case vr::VREvent_TrackedDeviceUserInteractionEnded:
-                {
-                    /*
-                    auto activityLevel = vr::VRSystem()->GetTrackedDeviceActivityLevel(CalCtx.targetID);
-                    if (activityLevel == vr::k_EDeviceActivityLevel_Idle && CalCtx.enabled && !g_tracking_lost) {
-                        g_tracking_lost = true;
-                        g_tracking_lost_time = SDL_GetTicks();
-                    }
-                    */
-                    break;
-                }
                 case vr::VREvent_Quit:
                     [[fallthrough]];
                 case vr::VREvent_ProcessQuit:
@@ -292,7 +266,6 @@ int main(int argc, char** argv)
                     [[fallthrough]];
                 case vr::VREvent_RestartRequested:
                 {
-                    // CalCtx.Clear();
                     vr::VRSystem()->AcknowledgeQuit_Exiting();
                     g_ticking = false;
                     break;
@@ -300,36 +273,39 @@ int main(int argc, char** argv)
             }
         }
 
-        const bool dashboardVisible = vr::VROverlay()->IsActiveDashboardOverlay(g_overlay->Handle());
-        if (dashboardVisible != g_dashboard_was_visible) {
-            if (dashboardVisible)
-                g_imGuiWindow->Hide();
+        if (!g_ticking)
+            break;
+
+        const bool dashboard_visible = vr::VROverlay()->IsActiveDashboardOverlay(g_overlay->Handle());
+        if (dashboard_visible != g_dashboard_was_visible) {
+            if (dashboard_visible)
+                g_desktopWindow->Hide();
             else
-                g_imGuiWindow->Show();
-            g_dashboard_was_visible = dashboardVisible;
+                g_desktopWindow->Show();
+            g_dashboard_was_visible = dashboard_visible;
         }
 
         const double time = static_cast<double>(SDL_GetTicks()) / 1000.0;
         CalibrationTick(time);
 
-        g_imGuiWindow->Draw(dashboardVisible);
+        g_desktopWindow->Draw();
         ImDrawData* draw_data = ImGui::GetDrawData();
 
         g_vulkanRenderer->Render(draw_data);
 
-        if (dashboardVisible)
-            g_vulkanRenderer->SubmitOverlay(g_overlay);
+        if (dashboard_visible)
+            g_vulkanRenderer->SubmitOverlay(g_overlay.get());
 
-        const bool is_minimized = g_imGuiWindow->Shown() && g_imGuiWindow->Minimized();
-        g_imGuiWindow->WindowData()->is_minimized = is_minimized;
+        const bool is_minimized = g_desktopWindow->Shown() && g_desktopWindow->Minimized();
+        g_desktopWindow->WindowData()->is_minimized = is_minimized;
 
-        if (g_imGuiWindow->Shown() && !is_minimized) {
+        if (g_desktopWindow->Shown() && !is_minimized) {
             if (g_vulkanRenderer->ShouldRebuildSwapchain()) {
                 ImGui_ImplVulkan_SetMinImageCount(g_vulkanRenderer->MinimumConcurrentImageCount());
-                g_vulkanRenderer->SetupSwapchain(g_imGuiWindow->WindowData(), WIN_WIDTH, WIN_HEIGHT);
+                g_vulkanRenderer->SetupSwapchain(g_desktopWindow->WindowData(), WIN_WIDTH, WIN_HEIGHT);
             }
-            g_vulkanRenderer->BlitToWindow(g_imGuiWindow->WindowData());
-            g_vulkanRenderer->Present(g_imGuiWindow->WindowData());
+            g_vulkanRenderer->BlitToWindow(g_desktopWindow->WindowData());
+            g_vulkanRenderer->Present(g_desktopWindow->WindowData());
         }
 
         const uint64_t now = SDL_GetTicksNS();
@@ -349,14 +325,14 @@ int main(int argc, char** argv)
         g_last_frame_time = now;
     }
 
-    SaveProfile(CalCtx);
+    SaveProfile(g_calibration);
 
     VkResult vk_result = vkDeviceWaitIdle(g_vulkanRenderer->Device());
     VK_VALIDATE_RESULT(vk_result);
 
     g_vulkanRenderer->DestroyRenderTarget();
-    g_vulkanRenderer->DestroyWindow(g_imGuiWindow->WindowData());
-    g_imGuiWindow->Destroy(g_vulkanRenderer);
+    g_vulkanRenderer->DestroyWindow(g_desktopWindow->WindowData());
+    g_desktopWindow->Destroy();
     g_vulkanRenderer->Destroy();
 
     ImGui::DestroyContext();
@@ -366,104 +342,11 @@ int main(int argc, char** argv)
 
     return 0;
 }
-
-static auto HandleCommandLine(int argc, char** argv) -> void
-{
-    if (argc < 2)
-        return;
-
-    const std::string arg = argv[1];
-
-    char cwd[1024] = { 0 };
-    _getcwd(cwd, sizeof(cwd));
-
-    if (arg == "-openvrpath")
-    {
-        auto vrErr = vr::VRInitError_None;
-        vr::VR_Init(&vrErr, vr::VRApplication_Utility);
-        if (vrErr == vr::VRInitError_None)
-        {
-            char runtimePath[1024] = { 0 };
-            unsigned int pathLen = 0;
-            vr::VR_GetRuntimePath(runtimePath, sizeof(runtimePath), &pathLen);
-
-            printf("%s", runtimePath);
-            vr::VR_Shutdown();
-            exit(0);
-        }
-        fprintf(stderr, "Failed to initialize OpenVR: %s\n", vr::VR_GetVRInitErrorAsEnglishDescription(vrErr));
-        vr::VR_Shutdown();
-        exit(-2);
-    }
-    else if (arg == "-installmanifest")
-    {
-        auto vrErr = vr::VRInitError_None;
-        vr::VR_Init(&vrErr, vr::VRApplication_Utility);
-        if (vrErr == vr::VRInitError_None)
-        {
-            if (vr::VRApplications()->IsApplicationInstalled(APP_KEY))
-            {
-                char oldWd[1024] = { 0 };
-                auto vrAppErr = vr::VRApplicationError_None;
-                vr::VRApplications()->GetApplicationPropertyString(APP_KEY, vr::VRApplicationProperty_WorkingDirectory_String, oldWd, sizeof(oldWd), &vrAppErr);
-                if (vrAppErr == vr::VRApplicationError_None)
-                {
-                    std::string oldManifest = std::string(oldWd) + "\\manifest.vrmanifest";
-                    vr::VRApplications()->RemoveApplicationManifest(oldManifest.c_str());
-                }
-            }
-            std::string manifestPath = std::string(cwd) + "\\manifest.vrmanifest";
-            auto vrAppErr = vr::VRApplications()->AddApplicationManifest(manifestPath.c_str());
-            if (vrAppErr != vr::VRApplicationError_None)
-                fprintf(stderr, "Failed to add manifest: %s\n", vr::VRApplications()->GetApplicationsErrorNameFromEnum(vrAppErr));
-            else
-                vr::VRApplications()->SetApplicationAutoLaunch(APP_KEY, true);
-
-            vr::VR_Shutdown();
-            exit(0);
-        }
-        fprintf(stderr, "Failed to initialize OpenVR: %s\n", vr::VR_GetVRInitErrorAsEnglishDescription(vrErr));
-        vr::VR_Shutdown();
-        exit(-2);
-    }
-    else if (arg == "-removemanifest")
-    {
-        auto vrErr = vr::VRInitError_None;
-        vr::VR_Init(&vrErr, vr::VRApplication_Utility);
-        if (vrErr == vr::VRInitError_None)
-        {
-            if (vr::VRApplications()->IsApplicationInstalled(APP_KEY))
-            {
-                std::string manifestPath = std::string(cwd) + "\\manifest.vrmanifest";
-                vr::VRApplications()->RemoveApplicationManifest(manifestPath.c_str());
-            }
-            vr::VR_Shutdown();
-            exit(0);
-        }
-        fprintf(stderr, "Failed to initialize OpenVR: %s\n", vr::VR_GetVRInitErrorAsEnglishDescription(vrErr));
-        vr::VR_Shutdown();
-        exit(-2);
-    }
-    else if (arg == "-activatemultipledrivers")
-    {
-        int ret = -2;
-        auto vrErr = vr::VRInitError_None;
-        vr::VR_Init(&vrErr, vr::VRApplication_Utility);
-        if (vrErr == vr::VRInitError_None)
-        {
-            try {
-                ActivateMultipleDrivers();
-                ret = 0;
-            }
-            catch (std::runtime_error& e) {
-                fprintf(stderr, "%s\n", e.what());
-            }
-        }
-        else
-        {
-            fprintf(stderr, "Failed to initialize OpenVR: %s\n", vr::VR_GetVRInitErrorAsEnglishDescription(vrErr));
-        }
-        vr::VR_Shutdown();
-        exit(ret);
-    }
+catch (const std::exception& ex) {
+    ErrorHelper::Show(std::format("An unexpected error occurred.\nReason: {}", ex.what()));
+    return EXIT_FAILURE;
+}
+catch (...) {
+    ErrorHelper::Show("An unexpected error occurred.");
+    return EXIT_FAILURE;
 }

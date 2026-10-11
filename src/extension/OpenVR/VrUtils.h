@@ -3,14 +3,13 @@
 #pragma once
 
 #include <format>
-#include <span>
 #include <string>
 #include <stdexcept>
+#include <vector>
 
 #include <openvr.h>
-#include <SDL3/SDL.h>
 
-static auto OpenVRInit(vr::EVRApplicationType type) -> void
+inline auto OpenVRInit(vr::EVRApplicationType type) -> void
 {
     vr::EVRInitError result = {};
     VR_Init(&result, type);
@@ -22,22 +21,21 @@ static auto OpenVRInit(vr::EVRApplicationType type) -> void
 
     if (result == vr::VRInitError_Init_HmdNotFound)
         throw std::runtime_error(std::format("SteamVR was running but headset was not found."));
+
+    if (result != vr::VRInitError_None)
+        throw std::runtime_error(std::format("Failed to connect to SteamVR: {}", vr::VR_GetVRInitErrorAsEnglishDescription(result)));
 }
 
-static auto OpenVRManifestInstalled(const char* appKey) -> bool
+inline auto OpenVRManifestInstalled(const char* appKey) -> bool
 {
     return vr::VRApplications()->IsApplicationInstalled(appKey);
 }
 
-static auto OpenVRManifestInstall() -> void 
+inline auto OpenVRManifestInstall(const std::string& manifest_path) -> void
 {
-    std::string manifestPath = {};
-    manifestPath += SDL_GetCurrentDirectory();
-    manifestPath += "manifest.vrmanifest";
-
-    vr::EVRApplicationError result = vr::VRApplications()->AddApplicationManifest(manifestPath.data());
+    vr::EVRApplicationError result = vr::VRApplications()->AddApplicationManifest(manifest_path.c_str());
     if (result > vr::VRApplicationError_None)
-        throw std::runtime_error(std::format("Failed to add manifest from \"{}\" ({})", manifestPath, static_cast<int>(result)));
+        throw std::runtime_error(std::format("Failed to add manifest from \"{}\" ({})", manifest_path, vr::VRApplications()->GetApplicationsErrorNameFromEnum(result)));
 }
 
 class VrTrackedDeviceProperties {
