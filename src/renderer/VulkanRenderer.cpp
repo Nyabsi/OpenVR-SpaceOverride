@@ -804,9 +804,17 @@ auto VulkanRenderer::SubmitOverlay(VrOverlay* overlay) -> void
 
     try {
         overlay->SetTexture(vrTexture);
+        render_target_->failed_submits = 0;
     }
     catch (const std::exception& ex) {
         printf("Failed to set overlay texture\n%s\n\n", ex.what());
+
+        // A few failed frames are normal while SteamVR starts or shuts down, only report it when it keeps failing.
+        static bool reported = false;
+        if (++render_target_->failed_submits == 100 && !reported) {
+            reported = true;
+            ErrorHelper::Show(std::format("The overlay can not be displayed, SteamVR keeps rejecting its texture.\nReason: {}", ex.what()));
+        }
     }
 }
 

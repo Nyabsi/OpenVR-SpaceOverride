@@ -64,6 +64,7 @@ struct Vulkan_RenderTarget
     VkQueue queue;
     VkImageLayout layout;
     VkClearValue clear_value;
+    uint32_t failed_submits;
 };
 
 class VulkanRenderer {
