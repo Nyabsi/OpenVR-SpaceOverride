@@ -14,10 +14,12 @@
 #include <vulkan/vulkan.h>
 #include <openvr.h>
 
-#define VK_VALIDATE_RESULT(e)                                      \
-    do {                                                           \
-        if (e != VK_SUCCESS)                                       \
-            fprintf(stderr, "[Vulkan] Error: VkResult = %d\n", e); \
+#define VK_VALIDATE_RESULT(e)                                                                                  \
+    do {                                                                                                       \
+        if (e != VK_SUCCESS)                                                                                   \
+            fprintf(stderr, "[Vulkan] Error: VkResult = %d\n", e);                                             \
+        if (e < 0)                                                                                             \
+            throw std::runtime_error(std::format("A Vulkan call failed (VkResult {})", static_cast<int>(e)));  \
     } while (0)
 
 inline auto IsVulkanInstanceExtensionAvailable(std::string extension) -> bool 
