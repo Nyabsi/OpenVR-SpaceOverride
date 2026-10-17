@@ -25,6 +25,7 @@
 #include <helper/VulkanHelper.h>
 #include <helper/ErrorHelper.h>
 
+#include <core/crash/CrashHandler.hpp>
 #include <core/Calibration.h>
 #include <core/Configuration.h>
 
@@ -52,6 +53,7 @@ extern "C" {
 #define PATH_SEPARATOR  "/"
 #endif
 
+std::unique_ptr<CrashHandler> g_crashHandler;
 std::unique_ptr<VulkanRenderer> g_vulkanRenderer;
 std::unique_ptr<DesktopWindow> g_desktopWindow;
 std::unique_ptr<VrOverlay> g_overlay;
@@ -177,6 +179,9 @@ int main(
     int argc,
     char** argv
 ) try {
+    g_crashHandler = std::make_unique<CrashHandler>();
+    g_crashHandler->Initialize();
+
     if (argc > 1)
         return HandleCommandLine(argv[1]);
 
@@ -336,6 +341,8 @@ int main(
     g_vulkanRenderer->Destroy();
 
     ImGui::DestroyContext();
+
+    g_crashHandler->Destroy();
 
     SDL_Quit();
     vr::VR_Shutdown();

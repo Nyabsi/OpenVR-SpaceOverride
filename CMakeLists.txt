@@ -60,6 +60,7 @@ set(OVERLAY_SOURCES
 if (WIN32)
     list(APPEND OVERLAY_SOURCES
         "src/core/ProfileStore_Win32.cpp"
+        "src/core/crash/CrashHandler_Win32.cpp"
         "src/core/ipc/IPCClient_Win32.cpp"
     )
 endif()
@@ -67,6 +68,7 @@ endif()
 if (UNIX)
     list(APPEND OVERLAY_SOURCES
         "src/core/ProfileStore_Linux.cpp"
+        "src/core/crash/CrashHandler_Linux.cpp"
         "src/core/ipc/IPCClient_Linux.cpp"
     )
 endif()
