@@ -330,7 +330,8 @@ int main(
         g_last_frame_time = now;
     }
 
-    SaveProfile(g_calibration);
+    if (g_calibration.valid_profile)
+        SaveProfile(g_calibration);
 
     VkResult vk_result = vkDeviceWaitIdle(g_vulkanRenderer->Device());
     VK_VALIDATE_RESULT(vk_result);
