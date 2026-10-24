@@ -331,10 +331,8 @@ static auto CollectSample(const CalibrationContext& ctx) -> Sample
     const vr::TrackedDevicePose_t& reference = ctx.device_poses[vr::k_unTrackedDeviceIndex_Hmd];
     const vr::TrackedDevicePose_t& target = ctx.device_poses[ctx.target_id];
 
-    if (!reference.bPoseIsValid || !target.bPoseIsValid) {
-        g_calibration.state = CalibrationState_None;
+    if (!reference.bPoseIsValid || !target.bPoseIsValid)
         return Sample();
-    }
 
     return Sample(Pose(reference.mDeviceToAbsoluteTracking), Pose(target.mDeviceToAbsoluteTracking));
 }
@@ -692,8 +690,11 @@ auto CalibrationTick(double time) -> void
         return;
 
     auto sample = CollectSample(ctx);
-    if (!sample.valid)
+    if (!sample.valid) {
+        ctx.wizard.message = "Tracking was lost while measuring - make sure both the headset and its tracker stay visible.";
+        AbortAndRestoreProfile(ctx);
         return;
+    }
 
     auto& samples = g_collected_samples;
     samples.push_back(sample);
@@ -1249,7 +1250,7 @@ auto UpdateWizard(CalibrationContext& ctx) -> void
         // An abort leaves a reason behind; a success does not. Dropping straight out of the wizard
         // on failure is how a run that gave up looked like it had simply finished.
         if (ctx.state == CalibrationState_None)
-            wiz.page = wiz.message.empty() ? WizardPage_Result : WizardPage_PoseIntro;
+            wiz.page = wiz.message.empty() ? WizardPage_Result : WizardPage_DetectIntro;
 
         break;
     }

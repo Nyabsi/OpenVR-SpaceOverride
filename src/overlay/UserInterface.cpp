@@ -246,15 +246,8 @@ static auto RenderWizard() -> void
                  "up. Move slowly and smoothly; how far you turn matters far less than how "
                  "steadily, and turning about different axes matters more than either.");
 
-            if (!wiz.message.empty()) {
-                BlankLine();
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(ImColor(0.8f, 0.6f, 0.2f)));
-                body(wiz.message.c_str());
-                ImGui::PopStyleColor();
-            }
-
             can_back = can_next = true;
-            next_label = wiz.message.empty() ? "Start" : "Try again";
+            next_label = "Start";
             break;
 
         case WizardPage_Result: {
