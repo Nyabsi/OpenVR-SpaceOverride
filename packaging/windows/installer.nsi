@@ -146,6 +146,14 @@ Section "Uninstall"
 	SetOutPath "$INSTDIR"
 	nsExec::ExecToLog '"$INSTDIR\OpenVR-SpaceOverride.exe" -removemanifest'
 
+    Var /GLOBAL vrRuntimePath2
+	nsExec::ExecToStack '"$INSTDIR\OpenVR-SpaceOverride.exe" -openvrpath'
+	Pop $0
+	Pop $vrRuntimePath2
+	DetailPrint "VR runtime path: $vrRuntimePath2"
+
+    ExecWait '"$vrRuntimePath2\bin\win64\vrpathreg.exe" removedriver "$INSTDIR\driver"'
+
     Delete "$INSTDIR\LICENSE.txt"
 	Delete "$INSTDIR\LICENSES"
 	Delete "$INSTDIR\manifest.vrmanifest"
@@ -159,13 +167,5 @@ Section "Uninstall"
     Delete "$SMPROGRAMS\${APP_NAME}.lnk"
 
     RMDir "$INSTDIR"
-
-    Var /GLOBAL vrRuntimePath2
-	nsExec::ExecToStack '"$INSTDIR\OpenVR-SpaceOverride.exe" -openvrpath'
-	Pop $0
-	Pop $vrRuntimePath2
-	DetailPrint "VR runtime path: $vrRuntimePath"
-
-    ExecWait '"$vrRuntimePath2\bin\win64\vrpathreg.exe" removedriver "$INSTDIR\driver"'
 
 SectionEnd
