@@ -134,6 +134,7 @@ Section "Install" SecInstall
 	SetOutPath "$INSTDIR"
 	nsExec::ExecToLog '"$INSTDIR\OpenVR-SpaceOverride.exe" -installmanifest'
 	nsExec::ExecToLog '"$INSTDIR\OpenVR-SpaceOverride.exe" -activatemultipledrivers'
+	nsExec::ExecToLog '"$INSTDIR\OpenVR-SpaceOverride.exe" -enabledriverboundsimport'
 
 SectionEnd
 

@@ -107,6 +107,11 @@ static auto ActivateMultipleDrivers() -> void
     EnableSetting(vr::k_pch_SteamVR_Section, vr::k_pch_SteamVR_ActivateMultipleDrivers_Bool);
 }
 
+static auto EnableDriverBoundsImport() -> void
+{
+    EnableSetting(vr::k_pch_CollisionBounds_Section, vr::k_pch_CollisionBounds_EnableDriverImport);
+}
+
 static auto PrintRuntimePath() -> void
 {
     char runtime_path[1024] = {};
@@ -153,6 +158,8 @@ static auto HandleCommandLine(const std::string& arg) -> int
         command = []() { RemoveManifest(); };
     else if (arg == "-activatemultipledrivers")
         command = []() { ActivateMultipleDrivers(); };
+    else if (arg == "-enabledriverboundsimport")
+        command = []() { EnableDriverBoundsImport(); };
 
     if (command == nullptr) {
         fprintf(stderr, "Unknown option: %s\n", arg.c_str());
