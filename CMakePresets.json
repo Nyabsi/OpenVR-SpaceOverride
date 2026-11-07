@@ -1,4 +1,4 @@
-﻿{
+{
     "version": 3,
     "configurePresets": [
         {
@@ -56,6 +56,58 @@
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release"
             }
+        },
+        {
+            "name": "linux-base",
+            "hidden": true,
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/out/build/${presetName}",
+            "installDir": "${sourceDir}/out/install/${presetName}",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release"
+            },
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            }
+        },
+        {
+            "name": "linux",
+            "displayName": "Linux Release (native)",
+            "inherits": "linux-base"
+        },
+        {
+            "name": "linux-arm64",
+            "displayName": "Linux ARM64 Release (cross)",
+            "inherits": "linux-base",
+            "toolchainFile": "${sourceDir}/cmake/toolchains/linux-aarch64.cmake",
+            "cacheVariables": {
+                "SPACEOVERRIDE_COPY_TO_BIN": "OFF"
+            }
+        },
+        {
+            "name": "windows-x64-mingw",
+            "displayName": "Windows x64 Release (MinGW cross)",
+            "inherits": "linux-base",
+            "toolchainFile": "${sourceDir}/cmake/toolchains/windows-x86_64-mingw.cmake",
+            "cacheVariables": {
+                "SPACEOVERRIDE_COPY_TO_BIN": "OFF"
+            }
+        }
+    ],
+    "buildPresets": [
+        {
+            "name": "linux",
+            "configurePreset": "linux"
+        },
+        {
+            "name": "linux-arm64",
+            "configurePreset": "linux-arm64"
+        },
+        {
+            "name": "windows-x64-mingw",
+            "configurePreset": "windows-x64-mingw"
         }
     ]
 }
