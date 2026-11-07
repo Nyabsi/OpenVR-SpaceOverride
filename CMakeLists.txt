@@ -214,3 +214,7 @@ install(TARGETS driver_spaceoverride
     RUNTIME DESTINATION driver/bin/${OpenVR_PLATFORM}
     LIBRARY DESTINATION driver/bin/${OpenVR_PLATFORM}
 )
+
+if (UNIX AND NOT APPLE)
+    install(PROGRAMS packaging/linux/install.sh packaging/linux/uninstall.sh DESTINATION .)
+endif()
