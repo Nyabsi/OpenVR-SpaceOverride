@@ -1,0 +1,39 @@
+# Steam Runtime 4 SDK plus cross compilers for linux-arm64 and windows-x64.
+# Built and used by packaging/build.sh.
+
+ARG STEAMRT_REGISTRY=registry.gitlab.steamos.cloud/steamrt/steamrt4
+ARG STEAMRT_VERSION=latest
+
+# Only used as a sysroot, never executed.
+FROM --platform=linux/arm64 ${STEAMRT_REGISTRY}/sdk/arm64:${STEAMRT_VERSION} AS sdk-arm64
+
+FROM --platform=linux/amd64 ${STEAMRT_REGISTRY}/sdk:${STEAMRT_VERSION}
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+        g++-aarch64-linux-gnu \
+        g++-mingw-w64-ucrt64 \
+ && rm -rf /var/lib/apt/lists/*
+
+ENV STEAMRT_ARM64_SYSROOT=/opt/steamrt4-arm64
+COPY --from=sdk-arm64 /usr/include                 ${STEAMRT_ARM64_SYSROOT}/usr/include
+COPY --from=sdk-arm64 /usr/lib/aarch64-linux-gnu   ${STEAMRT_ARM64_SYSROOT}/usr/lib/aarch64-linux-gnu
+COPY --from=sdk-arm64 /usr/lib/gcc/aarch64-linux-gnu ${STEAMRT_ARM64_SYSROOT}/usr/lib/gcc/aarch64-linux-gnu
+COPY --from=sdk-arm64 /usr/share/pkgconfig         ${STEAMRT_ARM64_SYSROOT}/usr/share/pkgconfig
+COPY --from=sdk-arm64 /etc/os-release              ${STEAMRT_ARM64_SYSROOT}/etc/os-release
+RUN ln -s usr/lib ${STEAMRT_ARM64_SYSROOT}/lib \
+ # large and not needed for linking
+ && rm -rf ${STEAMRT_ARM64_SYSROOT}/usr/lib/aarch64-linux-gnu/libLLVM* \
+           ${STEAMRT_ARM64_SYSROOT}/usr/lib/aarch64-linux-gnu/libclang* \
+           ${STEAMRT_ARM64_SYSROOT}/usr/lib/aarch64-linux-gnu/liblldb* \
+           ${STEAMRT_ARM64_SYSROOT}/usr/lib/aarch64-linux-gnu/dri \
+           ${STEAMRT_ARM64_SYSROOT}/usr/lib/aarch64-linux-gnu/gstreamer-1.0
+
+# Vulkan headers and import library for MinGW, Debian does not package them.
+ARG VULKAN_LOADER_VERSION=v1.4.309
+RUN ln -s /usr/include/vulkan /usr/include/vk_video /usr/x86_64-w64-mingw32ucrt/include/ \
+ && curl -fsSL -o /tmp/vulkan-1.def \
+        https://raw.githubusercontent.com/KhronosGroup/Vulkan-Loader/${VULKAN_LOADER_VERSION}/loader/vulkan-1.def \
+ && x86_64-w64-mingw32ucrt-dlltool -d /tmp/vulkan-1.def -l /usr/x86_64-w64-mingw32ucrt/lib/libvulkan-1.dll.a
+
+WORKDIR /src
