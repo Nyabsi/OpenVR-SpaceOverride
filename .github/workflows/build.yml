@@ -1,0 +1,47 @@
+name: Build
+
+on:
+  push:
+    branches: [ "master" ]
+  pull_request:
+    branches: [ "master" ]
+
+env:
+  BUILD_TYPE: Release
+
+jobs:
+  linux:
+    name: "Linux x64"
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+
+      - name: Build
+        run: packaging/build.sh linux-x86_64
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: OpenVR-SpaceOverride-linux-x86_64
+          path: dist/OpenVR-SpaceOverride-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  windows:
+    name: "Windows x64"
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+
+      - name: Build
+        run: packaging/build.sh windows-x64
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: OpenVR-SpaceOverride-windows-x64
+          path: dist/windows-x64
+          if-no-files-found: error
