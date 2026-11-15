@@ -2,9 +2,11 @@
 
 #include "UserInterface.h"
 
+#include <float.h>
 #include <stdio.h>
 
 #include <algorithm>
+#include <format>
 #include <string>
 #include <vector>
 
@@ -98,8 +100,10 @@ static auto RenderStatus(const VRState& state) -> void
     else
         ImGui::TextColored(ImColor(0.8f, 0.2f, 0.2f), "No HMD detected");
 
-    if (!g_calibration.valid_profile)
-        ImGui::TextColored(ImColor(0.5f, 0.5f, 0.5f), "No calibration. Press Calibrate, then move your head to identify the headset tracker.");
+    if (g_calibration.state == CalibrationState_Sampling)
+        ImGui::TextColored(ImColor(0.8f, 0.6f, 0.2f), "Calibrating, override disabled");
+    else if (!g_calibration.valid_profile)
+        ImGui::TextColored(ImColor(0.5f, 0.5f, 0.5f), "No calibration");
     else if (!tracker)
         ImGui::TextColored(ImColor(0.8f, 0.2f, 0.2f), "Headset tracker (%s) not connected, override disabled", g_calibration.tracker_serial.c_str());
     else if (!g_calibration.enabled)
@@ -110,293 +114,119 @@ static auto RenderStatus(const VRState& state) -> void
     BlankLine();
 }
 
-static auto RenderWizard() -> void
+static auto RenderMessage(const std::string& message, const ImColor& color) -> void
 {
-    const ImGuiStyle& style = ImGui::GetStyle();
+    if (message.empty())
+        return;
 
-    auto& wiz = g_calibration.wizard;
-    auto& fix = g_calibration.floor_fix;
+    ImGui::PushStyleColor(ImGuiCol_Text, color.Value);
+    ImGui::TextWrapped("%s", message.c_str());
+    ImGui::PopStyleColor();
+}
 
-    float full = ImGui::GetContentRegionAvail().x;
-    float line_h = ImGui::GetTextLineHeight();
-    float nav_w = full / 4.0f;
-    float nav_h = line_h * 2.0f;
+static auto RenderTrackerList(const VRState& state) -> void
+{
+    const bool sampling = g_calibration.state == CalibrationState_Sampling;
 
-    float body_top = ImGui::GetCursorPosY();
-    float nav_y = ImGui::GetWindowContentRegionMax().y - nav_h;
+    ImGui::SeparatorText("Headset Tracker");
 
-    bool can_back = false, can_next = false;
-    const char* next_label = "Next";
+    bool found = false;
 
-    auto centred = [&](const char* text, float scale, ImColor col) {
-        ImGui::SetWindowFontScale(scale);
-        float w = ImGui::CalcTextSize(text).x;
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (full - w) * 0.5f);
-        ImGui::TextColored(col, "%s", text);
-        ImGui::SetWindowFontScale(1.0f);
-    };
+    ImGui::BeginDisabled(sampling);
 
-    auto heading = [&](const char* text) {
-        centred(text, 1.5f, ImColor(0.9f, 0.9f, 0.9f));
-        BlankLine();
-    };
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, ImGui::GetTextLineHeight() * 8.0f));
+    ImGui::BeginChild("##trackers", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
 
-    // Wrapped inside a narrower column and that column centred, rather than each line
-    // centred individually - ragged-on-both-sides prose is harder to read than a block
-    // that simply sits in the middle.
-    auto body = [&](const char* text) {
-        float w = full * 0.75f;
-        float x = ImGui::GetCursorPosX() + (full - w) * 0.5f;
-        ImGui::SetCursorPosX(x);
-        ImGui::PushTextWrapPos(x + w);
-        ImGui::TextWrapped("%s", text);
-        ImGui::PopTextWrapPos();
-    };
+    for (auto& device : state.devices) {
+        if (device.device_class != vr::TrackedDeviceClass_GenericTracker)
+            continue;
 
-    int seconds_left = 0;
-    const char* caption = "";
+        const bool active = g_calibration.valid_profile && device.serial == g_calibration.tracker_serial;
+        const bool selected = sampling ? device.id == static_cast<int>(g_calibration.target_id) : active;
 
-    // Anything counting down owns the middle of the page: a big number and one line
-    // saying what to do, placed between heading and buttons rather than wherever the
-    // preceding text happened to end.
-    if (WizardCountdown(g_calibration, seconds_left, caption)) {
-        float mid = body_top + (nav_y - body_top) * 0.5f - line_h * 3.0f;
-        if (mid > body_top)
-            ImGui::SetCursorPosY(mid);
+        if (!selected && !vr::VRSystem()->IsTrackedDeviceConnected(device.id))
+            continue;
 
-        char number[16];
-        snprintf(number, sizeof number, "%d", seconds_left);
+        found = true;
 
-        centred(number, 3.0f, ImColor(0.2f, 0.7f, 0.2f));
-        BlankLine();
-        centred(caption, 1.2f, ImColor(0.9f, 0.9f, 0.9f));
-    }
-    else {
-        switch (wiz.page)
-        {
-        case WizardPage_Intro:
-            heading("Let's Calibrate Your Offset");
-            body("This works out where your headset tracker sits relative to your head, so the "
-                 "headset can be driven from it.");
-            BlankLine();
-            body("Mount the tracker on your headset the way you intend to use it, and make sure "
-                 "both are switched on and tracking before you continue.");
-            can_next = true;
-            break;
+        std::string label = std::format("{} ({})", device.model, device.serial);
 
-        case WizardPage_DetectIntro:
-            heading("Finding Your Tracker");
-            body("First we need to work out which tracker is the one on your head.");
-            BlankLine();
-            body("When you continue, move your head around for a few seconds - side to side and "
-                 "up and down. Whichever tracker moves with you is the one.");
-
-            // Only present after an attempt that stopped early. Without it, landing back
-            // here reads as the same page appearing again for no reason.
-            if (!wiz.message.empty()) {
-                BlankLine();
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(ImColor(0.8f, 0.6f, 0.2f)));
-                body(wiz.message.c_str());
-                ImGui::PopStyleColor();
-            }
-
-            can_back = can_next = true;
-            next_label = wiz.message.empty() ? "Start" : "Try again";
-            break;
-
-        case WizardPage_Detecting: {
-            heading("Finding Your Tracker");
-
-            float mid = body_top + (nav_y - body_top) * 0.5f - line_h * 2.0f;
-            if (mid > ImGui::GetCursorPosY())
-                ImGui::SetCursorPosY(mid);
-
-            centred("Move your head around.", 1.2f, ImColor(0.2f, 0.7f, 0.2f));
-            BlankLine();
-
-            float frac = g_calibration.sample_target > 0 ? static_cast<float>(g_calibration.sample_progress) / static_cast<float>(g_calibration.sample_target) : 0.0f;
-
-            float w = full * 0.5f;
-            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (full - w) * 0.5f);
-            ImGui::ProgressBar(frac, ImVec2(w, 0));
-            break;
-        }
-
-        case WizardPage_TrackerFound:
-            heading("Is This Your Tracker?");
-            body("This is the one that moved with your head:");
-            BlankLine();
-
-            centred(wiz.tracker_label.c_str(), 1.4f, ImColor(0.2f, 0.7f, 0.2f));
-
-            BlankLine();
-            body("If that isn't the tracker mounted on your headset, go back and try again - "
-                 "keep every other tracker still while you move.");
-
-            can_back = can_next = true;
-            next_label = "Yes, continue";
-            break;
-
-        case WizardPage_PoseIntro:
-            heading("Moving Your Head");
-            body("Found it. Now the offset itself, which comes from watching how the headset and "
-                 "the tracker move together.");
-            BlankLine();
-            body("You'll be asked for four movements in turn - left, right, back to centre, then "
-                 "up. Move slowly and smoothly; how far you turn matters far less than how "
-                 "steadily, and turning about different axes matters more than either.");
-
-            can_back = can_next = true;
-            next_label = "Start";
-            break;
-
-        case WizardPage_Result: {
-            heading("Calibrated Pose");
-
-            float w = full * 0.5f;
-            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (full - w) * 0.5f);
-
-            if (ImGui::BeginTable("##calibrated_pose", 2, ImGuiTableFlags_SizingStretchProp, ImVec2(w, 0))) {
-                auto row = [](const char* label, const char* fmt, double v) {
-                    ImGui::TableNextRow();
-                    ImGui::TableNextColumn();
-                    ImGui::TextColored(ImColor(0.5f, 0.5f, 0.5f), "%s", label);
-                    ImGui::TableNextColumn();
-                    ImGui::Text(fmt, v);
-                };
-
-                row("X", "%.2f cm", g_calibration.calibrated_translation(0));
-                row("Y", "%.2f cm", g_calibration.calibrated_translation(1));
-                row("Z", "%.2f cm", g_calibration.calibrated_translation(2));
-                row("Residual (RMS)", "%.1f mm", g_calibration.calibration_rms_error * 1000.0);
-
-                ImGui::EndTable();
-            }
-
-            BlankLine();
-            if (g_calibration.calibration_rms_error > 0.005)
-                centred("Residual is higher than ideal.", 1.0f, ImColor(0.8f, 0.6f, 0.2f));
-            else
-                centred("That's a good calibration.", 1.0f, ImColor(0.2f, 0.7f, 0.2f));
-
-            can_back = can_next = true;
-            break;
-        }
-
-        case WizardPage_FloorIntro:
-            heading("Set Your Floor");
-            body("Put one controller flat on the floor, roughly where you stand, and let go of it.");
-            BlankLine();
-            body("Either hand is fine - whichever ends up lower is the one that gets used. It'll "
-                 "be measured for five seconds once you continue.");
-            can_back = can_next = true;
-            break;
-
-        case WizardPage_FloorResult:
-            if (fix.state == FloorFixState_Done) {
-                heading("Your Height");
-
-                char height[32];
-                snprintf(height, sizeof height, "%.1f cm", WizardStandingHeight(g_calibration) * 100.0);
-                centred(height, 2.4f, ImColor(0.2f, 0.7f, 0.2f));
-
-                BlankLine();
-                body("If that doesn't match your height, nudge the floor until it does.");
-                BlankLine();
-
-                float w = nav_w * 2.0f + style.ItemSpacing.x;
-                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (full - w) * 0.5f);
-
-                if (ImGui::Button("-1 cm", ImVec2(nav_w, nav_h)))
-                    WizardAdjustHeight(g_calibration, -0.01);
-                ImGui::SameLine();
-                if (ImGui::Button("+1 cm", ImVec2(nav_w, nav_h)))
-                    WizardAdjustHeight(g_calibration, 0.01);
-
-                can_back = can_next = true;
-            }
-            else {
-                heading("Couldn't Measure the Floor");
-                body(fix.message.c_str());
-                BlankLine();
-
-                float w = nav_w * 2.0f;
-                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (full - w) * 0.5f);
-
-                if (ImGui::Button("Try again", ImVec2(w, nav_h))) {
-                    StartFloorFix(g_calibration);
-                    wiz.page = WizardPage_FloorSampling;
-                }
-
-                can_back = true;
-            }
-            break;
-
-        case WizardPage_RecenterIntro:
-            heading("Set Your Centre");
-            body("Stand where you want the centre of your play space to be, and face your monitor.");
-            BlankLine();
-            body("You'll have five seconds to hold still once you continue.");
-            can_back = can_next = true;
-            next_label = "Recentre";
-            break;
-
-        case WizardPage_Done:
-            heading("All Set");
-            body("Your offset, floor and play space centre are calibrated and saved.");
-            can_next = true;
-            next_label = "Finish";
-            break;
-
-        default:
-            break;
-        }
+        ImGui::PushID(device.id);
+        if (ImGui::Selectable(label.c_str(), selected, ImGuiSelectableFlags_None, ImVec2(0.0f, ImGui::GetTextLineHeight() * 1.5f)) && !(active && g_calibration.override_active))
+            StartCalibration(g_calibration, device.id);
+        ImGui::PopID();
     }
 
-    // Pinned to the bottom of the page rather than trailing the content, so they sit in
-    // the same place on every step regardless of how much is above them.
-    ImGui::SetCursorPosY(nav_y);
+    if (!found)
+        ImGui::TextColored(ImColor(0.5f, 0.5f, 0.5f), "No trackers found, turn on the one on your headset.");
 
-    if (can_back) {
-        if (ImGui::Button("Back", ImVec2(nav_w, nav_h)))
-            WizardBack(g_calibration);
+    ImGui::EndChild();
+    ImGui::EndDisabled();
+
+    if (found && !sampling && !g_calibration.valid_profile)
+        ImGui::TextColored(ImColor(0.5f, 0.5f, 0.5f), "Select the tracker that is on your headset.");
+}
+
+static auto RenderSampling() -> void
+{
+    const auto& hmd_pose = g_calibration.device_poses[vr::k_unTrackedDeviceIndex_Hmd];
+    const auto& tracker_pose = g_calibration.device_poses[g_calibration.target_id];
+
+    if (!hmd_pose.bPoseIsValid)
+        RenderMessage("Waiting for the headset to be tracked.", ImColor(0.8f, 0.6f, 0.2f));
+    else if (!tracker_pose.bPoseIsValid || tracker_pose.eTrackingResult != vr::TrackingResult_Running_OK)
+        RenderMessage("Waiting for the tracker to be tracked.", ImColor(0.8f, 0.6f, 0.2f));
+    else
+        RenderMessage("Slowly look around you, side to side and up and down.", ImColor(0.2f, 0.7f, 0.2f));
+
+    float fraction = static_cast<float>(g_calibration.sample_progress) / static_cast<float>(g_calibration.sample_target);
+    ImGui::ProgressBar(fraction, ImVec2(ImGui::GetContentRegionAvail().x, 0.0f));
+
+    if (ImGui::Button("Cancel", ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetTextLineHeight() * 2)))
+        CancelCalibration(g_calibration);
+}
+
+static auto RenderFloorCalibration() -> void
+{
+    const auto& fix = g_calibration.floor_fix;
+
+    ImGui::SeparatorText("Initial Floor Calibration");
+
+    if (fix.state == FloorFixState_Measuring) {
+        std::string label = std::format("Leave the controller where it is... {}", fix.seconds_left);
+
+        ImGui::BeginDisabled();
+        ImGui::Button(label.c_str(), ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetTextLineHeight() * 2));
+        ImGui::EndDisabled();
+        return;
     }
-    else {
-        ImGui::Dummy(ImVec2(nav_w, nav_h));
-    }
 
-    ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - nav_w);
+    if (fix.state == FloorFixState_Failed)
+        RenderMessage(fix.message, ImColor(0.8f, 0.2f, 0.2f));
+    else if (fix.state == FloorFixState_Done)
+        RenderMessage(fix.message, ImColor(0.2f, 0.7f, 0.2f));
 
-    if (can_next) {
-        if (ImGui::Button(next_label, ImVec2(nav_w, nav_h)))
-            WizardNext(g_calibration);
-    }
-    else {
-        ImGui::Dummy(ImVec2(nav_w, nav_h));
-    }
+    if (!g_calibration.chaperone.valid)
+        RenderMessage("The floor is not calibrated. Put a controller flat on the floor, then stand where the centre of your play space should be and face forward.", ImColor(0.8f, 0.6f, 0.2f));
+    else
+        RenderMessage("Put a controller flat on the floor to calibrate it.", ImColor(0.5f, 0.5f, 0.5f));
 
-    if (wiz.confirm_poor_result)
-        ImGui::OpenPopup("Calibration quality");
+    ImGui::BeginDisabled(!g_calibration.override_active);
 
-    if (ImGui::BeginPopupModal("Calibration quality", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextWrapped("This calibration has a residual of %.1f mm, which is higher than it should be.\n\n"
-                           "Redoing it usually helps more than anything further along can.",
-            g_calibration.calibration_rms_error * 1000.0);
-        BlankLine();
+    if (ImGui::Button("Calibrate Floor", ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetTextLineHeight() * 2)))
+        StartFloorFix(g_calibration);
 
-        if (ImGui::Button("Calibrate again", ImVec2(160, 0))) {
-            wiz.confirm_poor_result = false;
-            ImGui::CloseCurrentPopup();
-            StartWizard(g_calibration);
-        }
+    ImGui::EndDisabled();
 
+    if (g_calibration.override_active && g_calibration.chaperone.valid) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("Headset height: %.1f cm", StandingHeight(g_calibration) * 100.0);
         ImGui::SameLine();
-        if (ImGui::Button("Use it anyway", ImVec2(160, 0))) {
-            ImGui::CloseCurrentPopup();
-            WizardNext(g_calibration);
-        }
-
-        ImGui::EndPopup();
+        if (ImGui::Button("-1 cm"))
+            AdjustHeight(g_calibration, -0.01);
+        ImGui::SameLine();
+        if (ImGui::Button("+1 cm"))
+            AdjustHeight(g_calibration, 0.01);
     }
 }
 
@@ -404,26 +234,24 @@ static auto RenderIdleActions() -> void
 {
     const ImGuiStyle& style = ImGui::GetStyle();
 
-    float button_width = ImGui::GetContentRegionAvail().x;
-    if (g_calibration.valid_profile)
-        button_width = (button_width - style.ItemSpacing.x * 2.0f) / 3.0f;
+    ImGui::SeparatorText("Calibration");
 
-    if (ImGui::Button("Calibrate", ImVec2(button_width, ImGui::GetTextLineHeight() * 2)))
-        StartWizard(g_calibration);
+    float button_width = (ImGui::GetContentRegionAvail().x - style.ItemSpacing.x * 2.0f) / 3.0f;
 
-    if (g_calibration.valid_profile) {
-        ImGui::SameLine();
-        if (ImGui::Button("Edit Calibration", ImVec2(button_width, ImGui::GetTextLineHeight() * 2))) {
-            BeginOffsetEditing(g_calibration);
-            g_calibration.state = CalibrationState_Editing;
-        }
+    ImGui::BeginDisabled(!g_calibration.override_active);
+    if (ImGui::Button("Recalibrate", ImVec2(button_width, ImGui::GetTextLineHeight() * 2)))
+        StartCalibration(g_calibration, g_calibration.target_id);
+    ImGui::EndDisabled();
 
-        ImGui::SameLine();
-        if (ImGui::Button("Remove Calibration", ImVec2(button_width, ImGui::GetTextLineHeight() * 2))) {
-            g_calibration.Clear();
-            SaveProfile(g_calibration);
-        }
+    ImGui::SameLine();
+    if (ImGui::Button("Edit Calibration", ImVec2(button_width, ImGui::GetTextLineHeight() * 2))) {
+        BeginOffsetEditing(g_calibration);
+        g_calibration.state = CalibrationState_Editing;
     }
+
+    ImGui::SameLine();
+    if (ImGui::Button("Remove Calibration", ImVec2(button_width, ImGui::GetTextLineHeight() * 2)))
+        RemoveCalibration(g_calibration);
 }
 
 static auto RenderOffsetEditor() -> void
@@ -475,22 +303,29 @@ static auto RenderOffsetEditor() -> void
 
 static auto RenderCalibrationTab() -> void
 {
-    // The wizard owns the whole tab while it is running - status lines and device list
-    // included. Leaving them up turns a step-by-step flow into a panel with a wizard
-    // stuck to the bottom of it.
-    if (g_calibration.wizard.page != WizardPage_None) {
-        RenderWizard();
+    const VRState state = ScanDevices();
+
+    RenderStatus(state);
+
+    if (g_calibration.state == CalibrationState_Editing) {
+        RenderOffsetEditor();
         return;
     }
 
-    RenderStatus(ScanDevices());
+    RenderTrackerList(state);
+    RenderMessage(g_calibration.message, ImColor(0.8f, 0.6f, 0.2f));
+    BlankLine();
 
-    if (g_calibration.state == CalibrationState_None)
+    if (g_calibration.state == CalibrationState_Sampling) {
+        RenderSampling();
+        return;
+    }
+
+    if (g_calibration.valid_profile) {
+        RenderFloorCalibration();
+        BlankLine();
         RenderIdleActions();
-    else if (g_calibration.state == CalibrationState_Editing)
-        RenderOffsetEditor();
-    else
-        ImGui::Button("Calibration in progress...", ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetTextLineHeight() * 2));
+    }
 }
 
 static auto RenderSmoothingTab() -> void

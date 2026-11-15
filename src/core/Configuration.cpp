@@ -171,8 +171,10 @@ static auto ParseProfile(CalibrationContext& ctx, const std::string& text) -> vo
         }
     }
 
-    if (j.contains("chaperone") && j["chaperone"].is_object())
+    if (j.contains("chaperone") && j["chaperone"].is_object()) {
         DecodeChaperone(j["chaperone"], ctx.chaperone);
+        ctx.chaperone.tracking_system = ctx.target_tracking_system;
+    }
 
     ctx.valid_profile = true;
 }
