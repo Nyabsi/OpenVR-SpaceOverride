@@ -102,6 +102,7 @@ public:
     }
 
     [[nodiscard]] static constexpr auto Dot(const VrQuat& a, const VrQuat& b) -> double { return a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z; }
+    [[nodiscard]] static auto Angle(const VrQuat& a, const VrQuat& b) -> double { return 2.0 * acos(fmin(1.0, fabs(Dot(a, b)))); }
 
     static auto Slerp(const VrQuat& a, VrQuat b, double alpha) -> VrQuat {
         double dot = Dot(a, b);

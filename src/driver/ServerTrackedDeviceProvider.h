@@ -5,6 +5,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <mutex>
 
 #include <openvr_driver.h>
 
@@ -39,7 +40,7 @@ public:
     //
     // The caller passes it in and writes it back, because the per-eye layer struct differs between
     // interface versions and only the caller knows which layout it is looking at.
-    auto TransformSubmitLayerPose(const vr::HmdMatrix34_t& rendered, vr::HmdMatrix34_t& native) const -> bool;
+    auto TransformSubmitLayerPose(const vr::HmdMatrix34_t& rendered, vr::HmdMatrix34_t& native) -> bool;
 private:
     using Clock = std::chrono::steady_clock;
 
@@ -49,6 +50,17 @@ private:
         bool valid = false;
         VrQuat rotation;
         VrVec3 translation;
+
+        VrQuat published_rotation;
+        double angular_speed = 0.0;
+        Clock::time_point time;
+    };
+
+    struct LayerSpace {
+        bool turned = false;
+        int mismatches = 0;
+        bool reported_tilt = false;
+        VrQuat rotation;
     };
 
     struct TrackerPose {
@@ -109,6 +121,7 @@ private:
     // All this smooths is which space that pose is expressed in.
     struct AlignmentFilter {
         bool primed = false;
+        VrQuat rotation;
         Clock::time_point last_update;
         oneeuro::Quat rotation_filter;
         oneeuro::Vec3 translation_filter;
@@ -160,7 +173,8 @@ private:
     auto UpdateDrift(const VrQuat& corrected_rotation, const VrVec3& corrected_position, const VrQuat& raw_rotation, const VrVec3& raw_position, bool allow_snap) -> void;
     auto ApplyDrift(vr::DriverPose_t& pose) const -> void;
 
-    auto UpdateHeadAlignment(const VrQuat& published_rotation, const VrVec3& published_position, const VrQuat& native_rotation, const VrVec3& native_position) -> HeadAlignment;
+    auto UpdateHeadAlignment(const VrQuat& published_rotation, const VrVec3& published_position, const VrQuat& native_rotation, const VrVec3& native_position, double angular_speed) -> HeadAlignment;
+    auto UpdateLayerSpace(const HeadAlignment& alignment, const vr::HmdMatrix34_t& rendered) -> VrQuat;
 
     // The velocities left in the pose are the headset's own, in the headset's space; the rotation
     // and position we overwrote it with are in the tracker's. vrserver predicts the render pose by
@@ -183,6 +197,9 @@ private:
     HeadFilter head_filter_;
     AlignmentFilter alignment_filter_;
     Published<HeadAlignment> head_alignment_;
+
+    std::mutex layer_space_mutex_;
+    LayerSpace layer_space_;
 
     VrQuat last_world_from_driver_ = { 0.0, 0.0, 0.0, 0.0 };
 };

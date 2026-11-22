@@ -13,6 +13,8 @@
 
 using Clock = std::chrono::steady_clock;
 
+static constexpr double RadToDeg = 180.0 / std::numbers::pi;
+
 static auto WorldPoseOf(const vr::DriverPose_t& pose, VrQuat& out_rotation, VrVec3& out_position) -> void
 {
     VrQuat world_from_driver(pose.qWorldFromDriverRotation);
@@ -127,6 +129,9 @@ auto ServerTrackedDeviceProvider::SetHmdTracker(const protocol::SetHmdTracker& c
         drift_.Reset();
         head_filter_.Reset();
         slam_sync_.fill(false);
+
+        std::scoped_lock lock(layer_space_mutex_);
+        layer_space_ = LayerSpace();
     }
 }
 
@@ -206,10 +211,18 @@ auto ServerTrackedDeviceProvider::ReadDevicePose(uint32_t device_id, double pred
     return out;
 }
 
-auto ServerTrackedDeviceProvider::UpdateHeadAlignment(const VrQuat& published_rotation, const VrVec3& published_position, const VrQuat& native_rotation, const VrVec3& native_position) -> HeadAlignment
+auto ServerTrackedDeviceProvider::UpdateHeadAlignment(const VrQuat& published_rotation, const VrVec3& published_position, const VrQuat& native_rotation, const VrVec3& native_position, double angular_speed) -> HeadAlignment
 {
     VrQuat rotation = (native_rotation * published_rotation.Normalized().Conjugate()).Normalized();
     VrVec3 translation = native_position - rotation * published_position;
+
+    constexpr double snap_angle = 5.0 / RadToDeg;
+    constexpr double steady_speed = 0.30;
+
+    if (alignment_filter_.primed && angular_speed < steady_speed && VrQuat::Angle(rotation, alignment_filter_.rotation) > snap_angle) {
+        LOG("The space of the headset was turned by {:.1f} deg", VrQuat::Angle(rotation, alignment_filter_.rotation) * RadToDeg);
+        alignment_filter_.Reset();
+    }
 
     double dt = FilterStep(alignment_filter_.last_update, alignment_filter_.primed);
     alignment_filter_.primed = true;
@@ -218,6 +231,11 @@ auto ServerTrackedDeviceProvider::UpdateHeadAlignment(const VrQuat& published_ro
     alignment.valid = true;
     alignment.rotation = alignment_filter_.rotation_filter.Filter(rotation, dt);
     alignment.translation = alignment_filter_.translation_filter.Filter(translation, dt);
+    alignment.published_rotation = published_rotation;
+    alignment.angular_speed = angular_speed;
+    alignment.time = Clock::now();
+
+    alignment_filter_.rotation = alignment.rotation;
 
     head_alignment_.Store(alignment);
     return alignment;
@@ -233,7 +251,53 @@ auto ServerTrackedDeviceProvider::PublishNativeKinematics(vr::DriverPose_t& pose
     (into_published * VrVec3(pose.vecAngularAcceleration)).CopyToArray(pose.vecAngularAcceleration);
 }
 
-auto ServerTrackedDeviceProvider::TransformSubmitLayerPose(const vr::HmdMatrix34_t& rendered, vr::HmdMatrix34_t& native) const -> bool
+auto ServerTrackedDeviceProvider::UpdateLayerSpace(const HeadAlignment& alignment, const vr::HmdMatrix34_t& rendered) -> VrQuat
+{
+    constexpr double enter_angle = 15.0 / RadToDeg;
+    constexpr double leave_angle = 10.0 / RadToDeg;
+    constexpr double steady_speed = 0.2;
+    constexpr int required_mismatches = 20;
+
+    std::scoped_lock lock(layer_space_mutex_);
+
+    if (alignment.angular_speed > steady_speed || Clock::now() - alignment.time > std::chrono::milliseconds(100))
+        return layer_space_.rotation;
+
+    VrQuat difference = (alignment.published_rotation * VrQuat::FromMatrix(rendered).Normalized().Conjugate()).Normalized();
+    VrQuat turn = difference.ProjectYaw();
+
+    double tilt = VrQuat::Angle(difference, turn);
+    if (tilt > enter_angle) {
+        if (!layer_space_.reported_tilt) {
+            layer_space_.reported_tilt = true;
+            LOG("The rendered pose is tilted by {:.1f} deg from the published one, ignoring it", tilt * RadToDeg);
+        }
+        return layer_space_.rotation;
+    }
+
+    bool turned = VrQuat::Angle(turn, VrQuat::Identity) > (layer_space_.turned ? leave_angle : enter_angle);
+    if (!turned)
+        turn = VrQuat::Identity;
+
+    if (VrQuat::Angle(turn, layer_space_.rotation) > leave_angle) {
+        if (++layer_space_.mismatches >= required_mismatches) {
+            LOG("The rendered pose is turned by {:.1f} deg from the published one", VrQuat::Angle(turn, VrQuat::Identity) * RadToDeg);
+
+            layer_space_.mismatches = 0;
+            layer_space_.turned = turned;
+            layer_space_.rotation = turn;
+        }
+        return layer_space_.rotation;
+    }
+
+    layer_space_.mismatches = 0;
+    if (layer_space_.turned)
+        layer_space_.rotation = VrQuat::Slerp(layer_space_.rotation, turn, 0.05);
+
+    return layer_space_.rotation;
+}
+
+auto ServerTrackedDeviceProvider::TransformSubmitLayerPose(const vr::HmdMatrix34_t& rendered, vr::HmdMatrix34_t& native) -> bool
 {
     if (!hmd_tracker_.enabled)
         return false;
@@ -245,7 +309,7 @@ auto ServerTrackedDeviceProvider::TransformSubmitLayerPose(const vr::HmdMatrix34
     // Applied to the matrix rather than to a quaternion recovered from it: the rendered pose arrives
     // as floats, and the recovery's copysign branches are exactly where a nearly-degenerate basis
     // flips a component's sign.
-    VrMat3 basis = alignment.rotation.ToMatrix();
+    VrMat3 basis = (alignment.rotation * UpdateLayerSpace(alignment, rendered)).ToMatrix();
 
     // Rotation only - the translation column stays at the origin. The reprojection uses
     // orientation, and orientation is the part that survives a positional dropout; submitting a
@@ -389,7 +453,7 @@ auto ServerTrackedDeviceProvider::OverrideHmdPose(uint32_t device_id, vr::Driver
         VrVec3 published_position = VrVec3::Zero;
         WorldPoseOf(pose, published_rotation, published_position);
 
-        auto alignment = UpdateHeadAlignment(published_rotation, published_position, raw_rotation, raw_position);
+        auto alignment = UpdateHeadAlignment(published_rotation, published_position, raw_rotation, raw_position, tracker.angular_velocity.Length());
         PublishNativeKinematics(pose, alignment);
     }
 }
@@ -422,7 +486,7 @@ auto ServerTrackedDeviceProvider::LogWorldFromDriverChanges(uint32_t device_id, 
 
     LOG("HMD qWorldFromDriverRotation = [{:.6f} {:.6f} {:.6f} {:.6f}] ({:.3f} deg off identity), poseTimeOffset {:.3f} ms, universe {}",
         world_from_driver.w, world_from_driver.x, world_from_driver.y, world_from_driver.z,
-        half_angle * 2.0 * 180.0 / std::numbers::pi,
+        half_angle * 2.0 * RadToDeg,
         pose.poseTimeOffset * 1000.0,
         vr::VRProperties()->GetUint64Property(container, vr::Prop_CurrentUniverseId_Uint64));
 }
