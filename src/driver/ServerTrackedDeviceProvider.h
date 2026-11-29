@@ -44,16 +44,19 @@ public:
 private:
     using Clock = std::chrono::steady_clock;
 
-    // Rigid map from the space SteamVR renders in - whatever this driver publishes as the headset
-    // pose - into the headset's own: x_native = rotation * x + translation.
     struct HeadAlignment {
         bool valid = false;
         VrQuat rotation;
-        VrVec3 translation;
 
         VrQuat published_rotation;
-        double angular_speed = 0.0;
+        double head_speed = 0.0;
         Clock::time_point time;
+    };
+
+    struct YawLock {
+        bool valid = false;
+        VrQuat rotation;
+        Clock::time_point last_update;
     };
 
     struct LayerSpace {
@@ -102,33 +105,10 @@ private:
         bool enabled = false;
         bool valid = false;
         Clock::time_point last_update;
-        oneeuro::Quat rotation_filter;
         oneeuro::Vec3 translation_filter;
 
         auto Reset() -> void {
             valid = false;
-            rotation_filter.Reset();
-            translation_filter.Reset();
-        }
-    };
-
-    // The alignment is solved from two poses taken a short time apart, so it carries an error
-    // proportional to head speed - right when still, offset while moving. That error sits at
-    // head-motion rates and the alignment underneath it moves at SLAM-drift rates, so a cutoff far
-    // below both keeps the second and rejects the first.
-    //
-    // Costs no view latency: the view comes from the rendered pose, which passes through untouched.
-    // All this smooths is which space that pose is expressed in.
-    struct AlignmentFilter {
-        bool primed = false;
-        VrQuat rotation;
-        Clock::time_point last_update;
-        oneeuro::Quat rotation_filter;
-        oneeuro::Vec3 translation_filter;
-
-        auto Reset() -> void {
-            primed = false;
-            rotation_filter.Reset();
             translation_filter.Reset();
         }
     };
@@ -168,23 +148,15 @@ private:
     };
 
     auto OverrideHmdPose(uint32_t device_id, vr::DriverPose_t& pose) -> void;
-    auto LogWorldFromDriverChanges(uint32_t device_id, const vr::DriverPose_t& pose) -> void;
 
     auto UpdateDrift(const VrQuat& corrected_rotation, const VrVec3& corrected_position, const VrQuat& raw_rotation, const VrVec3& raw_position, bool allow_snap) -> void;
     auto ApplyDrift(vr::DriverPose_t& pose) const -> void;
 
-    auto UpdateHeadAlignment(const VrQuat& published_rotation, const VrVec3& published_position, const VrQuat& native_rotation, const VrVec3& native_position, double angular_speed) -> HeadAlignment;
+    auto UpdateHeadSpeed(double speed) -> void;
+    auto UpdateYawLock(const VrQuat& tracker_rotation, const VrQuat& native_rotation) -> bool;
     auto UpdateLayerSpace(const HeadAlignment& alignment, const vr::HmdMatrix34_t& rendered) -> VrQuat;
 
-    // The velocities left in the pose are the headset's own, in the headset's space; the rotation
-    // and position we overwrote it with are in the tracker's. vrserver predicts the render pose by
-    // integrating p + v*t across both, so the velocity has to be brought into the frame its own
-    // pose lives in.
-    //
-    // Assumes the headset reports an identity qWorldFromDriverRotation, since that field is zeroed
-    // before this runs and a rotated one would be lost by here. Measured as exactly identity on
-    // this hardware - the log line in LogWorldFromDriverChanges fires if that ever stops being true.
-    static auto PublishNativeKinematics(vr::DriverPose_t& pose, const HeadAlignment& alignment) -> void;
+    static auto RotateKinematics(vr::DriverPose_t& pose, const VrQuat& rotation) -> void;
 
     static auto ReadDevicePose(uint32_t device_id, double prediction_seconds) -> TrackerPose;
 
@@ -195,11 +167,12 @@ private:
 
     DriftCorrection drift_;
     HeadFilter head_filter_;
-    AlignmentFilter alignment_filter_;
+    YawLock yaw_lock_;
     Published<HeadAlignment> head_alignment_;
+
+    double head_speed_ = 0.0;
+    Clock::time_point head_speed_update_;
 
     std::mutex layer_space_mutex_;
     LayerSpace layer_space_;
-
-    VrQuat last_world_from_driver_ = { 0.0, 0.0, 0.0, 0.0 };
 };

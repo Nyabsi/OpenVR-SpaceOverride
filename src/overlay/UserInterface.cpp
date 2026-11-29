@@ -372,8 +372,7 @@ static auto RenderSmoothingTab() -> void
     bool changed = false;
 
     changed |= ImGui::Checkbox("Smooth headset tracker", &g_calibration.head_filter_enabled);
-    ImGui::SetItemTooltip("Steadies what you see through the headset to reduce shaking. This can add a tiny bit of delay, so if your view "
-                          "feels laggy when you move quickly, adjust the sliders below.");
+    ImGui::SetItemTooltip("Steadies where your head is, if the view shakes while you stand still. This can add a tiny bit of delay, so if your view lags behind when you walk, adjust the sliders below.");
 
     ImGui::Spacing();
     ImGui::SeparatorText("Headset Tracker");

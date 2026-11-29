@@ -61,12 +61,7 @@ auto ServerTrackedDeviceProvider::Init(vr::IVRDriverContext* driver_context) -> 
 
     drift_.rotation_filter.params = { 3.0, 1.3, 0.6 };
     drift_.translation_filter.params = { 3.0, 1.3, 0.6 };
-    head_filter_.rotation_filter.params = { 5.0, 0.8, 1.0 };
     head_filter_.translation_filter.params = { 5.0, 0.8, 1.0 };
-
-    // Far below head motion, so only the space relationship survives it.
-    alignment_filter_.rotation_filter.params = { 0.02, 0.0, 1.0 };
-    alignment_filter_.translation_filter.params = { 0.02, 0.0, 1.0 };
 
     if (!InjectHooks(driver_context, this)) {
         LOG("Failed to inject hooks");
@@ -125,7 +120,7 @@ auto ServerTrackedDeviceProvider::SetHmdTracker(const protocol::SetHmdTracker& c
 
     if (!command.enabled) {
         head_alignment_.Reset();
-        alignment_filter_.Reset();
+        yaw_lock_ = YawLock();
         drift_.Reset();
         head_filter_.Reset();
         slam_sync_.fill(false);
@@ -143,7 +138,6 @@ auto ServerTrackedDeviceProvider::SetSlamSync(const protocol::SetSlamSync& comma
 
 auto ServerTrackedDeviceProvider::SetOneEuro(const protocol::SetOneEuro& command) -> void
 {
-    head_filter_.rotation_filter.params = ToFilterParams(command.head);
     head_filter_.translation_filter.params = ToFilterParams(command.head);
     drift_.rotation_filter.params = ToFilterParams(command.drift);
     drift_.translation_filter.params = ToFilterParams(command.drift);
@@ -211,44 +205,58 @@ auto ServerTrackedDeviceProvider::ReadDevicePose(uint32_t device_id, double pred
     return out;
 }
 
-auto ServerTrackedDeviceProvider::UpdateHeadAlignment(const VrQuat& published_rotation, const VrVec3& published_position, const VrQuat& native_rotation, const VrVec3& native_position, double angular_speed) -> HeadAlignment
+auto ServerTrackedDeviceProvider::UpdateHeadSpeed(double speed) -> void
 {
-    VrQuat rotation = (native_rotation * published_rotation.Normalized().Conjugate()).Normalized();
-    VrVec3 translation = native_position - rotation * published_position;
+    constexpr double decay_time = 0.3;
 
-    constexpr double snap_angle = 5.0 / RadToDeg;
-    constexpr double steady_speed = 0.30;
-
-    if (alignment_filter_.primed && angular_speed < steady_speed && VrQuat::Angle(rotation, alignment_filter_.rotation) > snap_angle) {
-        LOG("The space of the headset was turned by {:.1f} deg", VrQuat::Angle(rotation, alignment_filter_.rotation) * RadToDeg);
-        alignment_filter_.Reset();
-    }
-
-    double dt = FilterStep(alignment_filter_.last_update, alignment_filter_.primed);
-    alignment_filter_.primed = true;
-
-    HeadAlignment alignment = {};
-    alignment.valid = true;
-    alignment.rotation = alignment_filter_.rotation_filter.Filter(rotation, dt);
-    alignment.translation = alignment_filter_.translation_filter.Filter(translation, dt);
-    alignment.published_rotation = published_rotation;
-    alignment.angular_speed = angular_speed;
-    alignment.time = Clock::now();
-
-    alignment_filter_.rotation = alignment.rotation;
-
-    head_alignment_.Store(alignment);
-    return alignment;
+    double dt = FilterStep(head_speed_update_, true);
+    head_speed_ = fmax(speed, head_speed_ * exp(-dt / decay_time));
 }
 
-auto ServerTrackedDeviceProvider::PublishNativeKinematics(vr::DriverPose_t& pose, const HeadAlignment& alignment) -> void
+auto ServerTrackedDeviceProvider::UpdateYawLock(const VrQuat& tracker_rotation, const VrQuat& native_rotation) -> bool
 {
-    VrQuat into_published = alignment.rotation.Conjugate();
+    constexpr double max_latency = 0.25;
+    constexpr double max_tilt = 30.0 / RadToDeg;
+    constexpr double snap_angle = 5.0 / RadToDeg;
 
-    (into_published * VrVec3(pose.vecVelocity)).CopyToArray(pose.vecVelocity);
-    (into_published * VrVec3(pose.vecAcceleration)).CopyToArray(pose.vecAcceleration);
-    (into_published * VrVec3(pose.vecAngularVelocity)).CopyToArray(pose.vecAngularVelocity);
-    (into_published * VrVec3(pose.vecAngularAcceleration)).CopyToArray(pose.vecAngularAcceleration);
+    constexpr double steady_speed = 0.25;
+    constexpr double correction = 0.5;
+    constexpr double max_correction = 1.0 / RadToDeg;
+
+    VrQuat difference = (tracker_rotation * native_rotation.Conjugate()).Normalized();
+    VrQuat yaw = difference.ProjectYaw();
+
+    double allowance = head_speed_ * max_latency;
+
+    if (VrQuat::Angle(difference, yaw) > max_tilt + allowance)
+        return false;
+
+    double dt = FilterStep(yaw_lock_.last_update, yaw_lock_.valid);
+    double error = VrQuat::Angle(yaw, yaw_lock_.rotation);
+
+    if (!yaw_lock_.valid || error > snap_angle + allowance) {
+        if (yaw_lock_.valid)
+            LOG("The headset was recentered by {:.1f} deg", error * RadToDeg);
+
+        yaw_lock_.rotation = yaw;
+        yaw_lock_.valid = true;
+        return true;
+    }
+
+    if (head_speed_ < steady_speed && error > 0.0) {
+        double step = fmin(error * correction, max_correction) * dt;
+        yaw_lock_.rotation = VrQuat::Slerp(yaw_lock_.rotation, yaw, step / error);
+    }
+
+    return true;
+}
+
+auto ServerTrackedDeviceProvider::RotateKinematics(vr::DriverPose_t& pose, const VrQuat& rotation) -> void
+{
+    (rotation * VrVec3(pose.vecVelocity)).CopyToArray(pose.vecVelocity);
+    (rotation * VrVec3(pose.vecAcceleration)).CopyToArray(pose.vecAcceleration);
+    (rotation * VrVec3(pose.vecAngularVelocity)).CopyToArray(pose.vecAngularVelocity);
+    (rotation * VrVec3(pose.vecAngularAcceleration)).CopyToArray(pose.vecAngularAcceleration);
 }
 
 auto ServerTrackedDeviceProvider::UpdateLayerSpace(const HeadAlignment& alignment, const vr::HmdMatrix34_t& rendered) -> VrQuat
@@ -260,7 +268,7 @@ auto ServerTrackedDeviceProvider::UpdateLayerSpace(const HeadAlignment& alignmen
 
     std::scoped_lock lock(layer_space_mutex_);
 
-    if (alignment.angular_speed > steady_speed || Clock::now() - alignment.time > std::chrono::milliseconds(100))
+    if (alignment.head_speed > steady_speed || Clock::now() - alignment.time > std::chrono::milliseconds(100))
         return layer_space_.rotation;
 
     VrQuat difference = (alignment.published_rotation * VrQuat::FromMatrix(rendered).Normalized().Conjugate()).Normalized();
@@ -358,10 +366,10 @@ auto ServerTrackedDeviceProvider::OverrideHmdPose(uint32_t device_id, vr::Driver
     VrQuat raw_rotation = VrQuat::Identity;
     VrVec3 raw_position = VrVec3::Zero;
 
-    if (raw_usable) {
+    VrQuat world_from_driver(pose.qWorldFromDriverRotation);
+
+    if (raw_usable)
         WorldPoseOf(pose, raw_rotation, raw_position);
-        LogWorldFromDriverChanges(device_id, pose);
-    }
 
     auto container = vr::VRProperties()->TrackedDeviceToPropertyContainer(device_id);
     float display_frequency = vr::VRProperties()->GetFloatProperty(container, vr::Prop_DisplayFrequency_Float);
@@ -370,7 +378,18 @@ auto ServerTrackedDeviceProvider::OverrideHmdPose(uint32_t device_id, vr::Driver
     auto tracker = ReadDevicePose(hmd_tracker_.tracker_id, prediction_seconds);
 
     if (tracker.valid) {
-        VrVec3 offset = tracker.rotation * hmd_tracker_.offset_translation;
+        VrQuat tracker_rotation = (tracker.rotation * hmd_tracker_.offset_rotation).Normalized();
+        VrVec3 position = tracker.position + tracker.rotation * hmd_tracker_.offset_translation;
+
+        UpdateHeadSpeed(tracker.angular_velocity.Length());
+        bool locked = raw_usable && UpdateYawLock(tracker_rotation, raw_rotation);
+
+        if (head_filter_.enabled) {
+            double dt = FilterStep(head_filter_.last_update, head_filter_.valid);
+            head_filter_.valid = true;
+
+            position = head_filter_.translation_filter.Filter(position, dt);
+        }
 
         pose.qWorldFromDriverRotation = VrQuat::Identity;
         VrVec3::Zero.CopyToArray(pose.vecWorldFromDriverTranslation);
@@ -378,22 +397,13 @@ auto ServerTrackedDeviceProvider::OverrideHmdPose(uint32_t device_id, vr::Driver
         pose.qDriverFromHeadRotation = VrQuat::Identity;
         VrVec3::Zero.CopyToArray(pose.vecDriverFromHeadTranslation);
 
-        pose.qRotation = (tracker.rotation * hmd_tracker_.offset_rotation).Normalized();
-        (tracker.position + offset).CopyToArray(pose.vecPosition);
-
-        if (head_filter_.enabled) {
-            double dt = FilterStep(head_filter_.last_update, head_filter_.valid);
-            head_filter_.valid = true;
-
-            pose.qRotation = head_filter_.rotation_filter.Filter(pose.qRotation, dt);
-            head_filter_.translation_filter.Filter(pose.vecPosition, dt).CopyToArray(pose.vecPosition);
-        }
+        pose.qRotation = locked ? (yaw_lock_.rotation * raw_rotation).Normalized() : tracker_rotation;
+        position.CopyToArray(pose.vecPosition);
 
         pose.poseIsValid = true;
         pose.deviceIsConnected = true;
         pose.result = vr::TrackingResult_Running_OK;
         pose.shouldApplyHeadModel = false;
-        pose.poseTimeOffset = 0;
 
         if (raw_valid) {
             constexpr double max_linear_speed = 2.75;
@@ -403,11 +413,29 @@ auto ServerTrackedDeviceProvider::OverrideHmdPose(uint32_t device_id, vr::Driver
             constexpr double steady_angular_speed = 0.30;
 
             double linear_speed = tracker.velocity.Length();
-            double angular_speed = tracker.angular_velocity.Length();
 
-            if (!drift_.valid || (linear_speed < max_linear_speed && angular_speed < max_angular_speed))
-                UpdateDrift(pose.qRotation, pose.vecPosition, raw_rotation, raw_position, linear_speed < steady_linear_speed && angular_speed < steady_angular_speed);
+            if (!drift_.valid || (linear_speed < max_linear_speed && head_speed_ < max_angular_speed))
+                UpdateDrift(pose.qRotation, position, raw_rotation, raw_position, linear_speed < steady_linear_speed && head_speed_ < steady_angular_speed);
         }
+
+        // raw_usable, not raw_valid. Losing tracking loses position, not orientation - the IMU
+        // keeps supplying that - and orientation is the whole of what the reprojection uses.
+        if (raw_usable) {
+            HeadAlignment alignment = {};
+            alignment.valid = true;
+            alignment.rotation = (raw_rotation * VrQuat(pose.qRotation).Conjugate()).Normalized();
+            alignment.published_rotation = pose.qRotation;
+            alignment.head_speed = head_speed_;
+            alignment.time = Clock::now();
+
+            head_alignment_.Store(alignment);
+            RotateKinematics(pose, alignment.rotation.Conjugate() * world_from_driver);
+        }
+
+        if (locked)
+            (position + VrVec3(pose.vecVelocity) * pose.poseTimeOffset).CopyToArray(pose.vecPosition);
+        else
+            pose.poseTimeOffset = 0;
     }
     else if (!hmd_tracker_.slam_fallback) {
         pose.qWorldFromDriverRotation = VrQuat::Identity;
@@ -438,55 +466,4 @@ auto ServerTrackedDeviceProvider::OverrideHmdPose(uint32_t device_id, vr::Driver
             pose.vecAngularAcceleration[i] = 0.0;
         }
     }
-
-    // Both sides of the alignment, read off the one update that knows both: where the
-    // headset says it is, and where we are about to tell SteamVR it is. Published as the
-    // alignment rather than as a finished pose - SubmitLayer runs later, on another
-    // thread, and a pose composed here would be frozen at the wrong instant.
-    //
-    // raw_usable, not raw_valid. Losing tracking loses position, not orientation - the IMU
-    // keeps supplying that - and orientation is the whole of what the reprojection uses.
-    // Gating on Running_OK would throw away a good rotation for the sake of a translation
-    // that is never submitted.
-    if (raw_usable && tracker.valid) {
-        VrQuat published_rotation = VrQuat::Identity;
-        VrVec3 published_position = VrVec3::Zero;
-        WorldPoseOf(pose, published_rotation, published_position);
-
-        auto alignment = UpdateHeadAlignment(published_rotation, published_position, raw_rotation, raw_position, tracker.angular_velocity.Length());
-        PublishNativeKinematics(pose, alignment);
-    }
-}
-
-// PublishNativeKinematics assumes qWorldFromDriverRotation is identity, because that
-// field is zeroed before it runs. If the headset ever reports a rotated one, every
-// velocity handed to vrserver is short by exactly that rotation - which is a
-// prediction that leans off-axis, growing with head speed.
-//
-// Logged whenever it changes rather than once, so a headset that recenters mid-session
-// says so instead of leaving us comparing builds. Universe id alongside it, since that
-// is what was being forced when this started.
-auto ServerTrackedDeviceProvider::LogWorldFromDriverChanges(uint32_t device_id, const vr::DriverPose_t& pose) -> void
-{
-    VrQuat world_from_driver(pose.qWorldFromDriverRotation);
-
-    bool changed =
-        fabs(world_from_driver.w - last_world_from_driver_.w) > 1e-6 ||
-        fabs(world_from_driver.x - last_world_from_driver_.x) > 1e-6 ||
-        fabs(world_from_driver.y - last_world_from_driver_.y) > 1e-6 ||
-        fabs(world_from_driver.z - last_world_from_driver_.z) > 1e-6;
-
-    if (!changed)
-        return;
-
-    last_world_from_driver_ = world_from_driver;
-
-    double half_angle = acos(world_from_driver.w > 1.0 ? 1.0 : (world_from_driver.w < -1.0 ? -1.0 : world_from_driver.w));
-    auto container = vr::VRProperties()->TrackedDeviceToPropertyContainer(device_id);
-
-    LOG("HMD qWorldFromDriverRotation = [{:.6f} {:.6f} {:.6f} {:.6f}] ({:.3f} deg off identity), poseTimeOffset {:.3f} ms, universe {}",
-        world_from_driver.w, world_from_driver.x, world_from_driver.y, world_from_driver.z,
-        half_angle * 2.0 * RadToDeg,
-        pose.poseTimeOffset * 1000.0,
-        vr::VRProperties()->GetUint64Property(container, vr::Prop_CurrentUniverseId_Uint64));
 }
