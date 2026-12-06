@@ -412,11 +412,15 @@ static auto CaptureNativeBoundary(const CalibrationContext& ctx) -> void
     if (g_written_universe == GetCurrentUniverse())
         return;
 
-    Pose raw_to_standing(vr::VRSystem()->GetRawZeroPoseToStandingAbsoluteTrackingPose());
+    vr::HmdMatrix34_t matrix = {};
+    vr::VRChaperoneSetup()->RevertWorkingCopy();
 
-    Pose standing_center;
-    standing_center.rot = raw_to_standing.rot.transpose();
-    standing_center.trans = -(standing_center.rot * raw_to_standing.trans);
+    if (!vr::VRChaperoneSetup()->GetWorkingStandingZeroPoseToRawTrackingPose(&matrix)) {
+        matrix = {};
+        matrix.m[0][0] = matrix.m[1][1] = matrix.m[2][2] = 1.0f;
+    }
+
+    Pose standing_center(matrix);
 
     Pose ours(ctx.chaperone.standing_center);
     if (ctx.chaperone.valid && (ours.trans - standing_center.trans).norm() < 0.001 && (ours.rot - standing_center.rot).norm() < 0.001) {
