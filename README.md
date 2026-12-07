@@ -1,5 +1,8 @@
 # OpenVR-SpaceOverride
 
+> [!NOTE]
+> If you find bugs or issues, let me know in the [issues](https://github.com/Nyabsi/OpenVR-SpaceOverride/issues) tab and I will reply when I can.
+
 OpenVR-SpaceOverride aligns SLAM-tracked headsets (Pico, Galaxy XR and similar) with lighthouse-tracked devices, without the drift that plagues traditional playspace calibration. Instead of computing a one-time offset between two tracking systems that slowly slide apart, it uses a Vive tracker rigidly mounted to the headset: after calibration, the driver stops using the headset's own pose and builds it from the tracker instead.
 
 This puts the headset and all your other lighthouse devices on the same tracking system, so there's nothing left to drift against. The SLAM tracking is still there underneath, you just get proper alignment on top of it.
