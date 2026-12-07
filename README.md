@@ -4,30 +4,11 @@ OpenVR-SpaceOverride aligns SLAM-tracked headsets (Pico, Galaxy XR and similar) 
 
 This puts the headset and all your other lighthouse devices on the same tracking system, so there's nothing left to drift against. The SLAM tracking is still there underneath, you just get proper alignment on top of it.
 
-> [!NOTE]
-> If you find bugs or issues, let me know over e-mail at `nyabsi@sovellus.cc` I will be responding to you when I have time. This software will receive updates on irregular basis but each update is guaranteed to improve the software in a way or another, thanks for using it even on it's current state.
-
-> [!TIP]
-> OpenVR-SpaceOverride **is not** OpenVR-SpaceCalibrator nor a *fork*, it uses a completely novel technique starting from v9. Older vesions had code used from space cal to workaround a technical limitation which has been resolved.
-
 ## Requirements
 
 - Lighthouse system (or other equivalent)
 - Rigid Tracker (i.e., Vive Tracker 3.0 or equivalent)
 - Headset with SLAM or other positional tracking system
-
-## Compatibility
-
-| Streamer | Status | Notes |
-| --- | --- | --- |
-| PICO Connect | ✅ Works | |
-| Virtual Desktop | ✅ Works | |
-| ALVR | ✅ Works | |
-| Meta Quest Link | ⚠️ Unconfirmed | Unconfirmed, let me know, email: nyabsi@sovellus.cc |
-| Air Link | ⚠️ Unconfirmed | Unconfirmed, let me know, email: nyabsi@sovellus.cc |
-| Steam Link | ✅ Works | |
-| Display Port powered SLAM devices | ✅ Works | Such as: Pimax, PSVR2, HP Reverb G2, etc. |
-| VIVE Hub | ✅ Works | VIVE Focus Vision, via e-mail |
 
 ## Troubleshooting
 
@@ -45,17 +26,27 @@ Usually Space Calibrator is not precise enough for these issues to show up, but 
 
 Each Lighthouse HMD suffers from the same issues and this is unfortunately the reality we live in.
 
-I am unable to solve these issues as they are not caused by SpaceOverride but I am working on potential workarounds.
+I am unable to solve these issues as they are not caused by SpaceOverride.
 
 ## FAQ
 
 ### How is this different from TrackingOverride?
 
-This is **not** TrackingOverride. TrackingOverride simply substitutes one device's pose for another's, which leaves you to deal with the offset between the tracker and the headset yourself. SpaceOverride instead **automatically calculates the proper offset** between the mounted tracker and the headset during calibration, then continuously reconstructs the headset pose from the tracker using that offset. The result is an aligned, drift-free pose rather than a raw pose swap.
+This is **not** TrackingOverride. 
+
+TrackingOverride simply substitutes one device's pose for another's, which leaves you to deal with the offset between the tracker and the headset yourself. 
+
+SpaceOverride instead **automatically calculates the proper offset** between the mounted tracker and the headset during calibration, then continuously reconstructs the headset pose from the tracker using that offset. The result is an aligned, drift-free pose rather than a raw pose swap.
 
 ### Does this conflict with OpenVR Space Calibrator?
 
-No. SpaceOverride does not conflict with Space Calibrator, you can have both installed. They solve the alignment problem differently, but having Space Calibrator present won't break the override.
+Yesn't.
+
+By alone, SpaceOverride does not conflict with Space Calibrator, you can have both installed. 
+
+They solve the alignment problem differently, but having Space Calibrator present won't break the override.
+
+However if you try to use both at the same time you might encounter unexpected issues.
 
 ### Can wireless latency affect the pose?
 
@@ -69,7 +60,7 @@ You can use guide such as: [Link](https://www.notion.so/yeove/SteamVR-Hardware-T
 
 ## Acknowledgements
 
-This project uses/used substancial parts of [OpenVR Space Calibrator](https://github.com/pushrax/OpenVR-SpaceCalibrator). Huge thanks to [pushrax](https://github.com/pushrax) for their work, which this project used to build.
+This project used to use substantial parts of [OpenVR Space Calibrator](https://github.com/pushrax/OpenVR-SpaceCalibrator), huge thanks to [pushrax](https://github.com/pushrax) for making OpenVR Space Calibrator.
 
 ## License
 
