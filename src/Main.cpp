@@ -2,6 +2,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 #include <stdio.h>
@@ -268,11 +270,18 @@ int main(
                     }
                     break;
                 }
-                case vr::VREvent_Quit:
-                    [[fallthrough]];
                 case vr::VREvent_ProcessQuit:
                     [[fallthrough]];
                 case vr::VREvent_QuitAcknowledged:
+                    break;
+                case vr::VREvent_Quit:
+#ifdef _WIN32
+                    if (vr_event.data.process.pid != 0 && vr_event.data.process.pid != GetCurrentProcessId())
+                        break;
+#else
+                    if (vr_event.data.process.pid != 0 && vr_event.data.process.pid != static_cast<uint32_t>(getpid()))
+                        break;
+#endif
                     [[fallthrough]];
                 case vr::VREvent_DriverRequestedQuit:
                     [[fallthrough]];
